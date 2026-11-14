@@ -1,7 +1,7 @@
 {
   "domain": "rivian",
   "name": "Rivian (Unofficial)",
-  "after_dependencies": ["bluetooth_adapters", "frontend", "http"],
+  "after_dependencies": ["bluetooth_adapters", "frontend", "http", "recorder"],
   "categories": ["vehicles_transport.cars_evs", "energy.ev_charging"],
   "codeowners": ["@bretterer"],
   "config_flow": true,
