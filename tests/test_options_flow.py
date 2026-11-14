@@ -1,14 +1,29 @@
-"""Tests for the options flow: settings, and one vehicle's phone key at a time."""
+"""Tests for the options flow: settings, drive analytics settings, and phone keys.
+
+The phone key steps handle one vehicle at a time.
+"""
 
 from __future__ import annotations
 
+import json
+from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
 from custom_components.rivian import config_flow
-from custom_components.rivian.const import CONF_VEHICLE_CONTROL, DOMAIN
+from custom_components.rivian.config_flow import (
+    ANALYTICS_OPTIONS_SCHEMA,
+    SETTINGS_SCHEMA,
+)
+from custom_components.rivian.const import (
+    CONF_DRIVE_ANALYTICS,
+    CONF_VEHICLE_CONTROL,
+    DOMAIN,
+)
+
+COMPONENT = Path(__file__).parent.parent / "custom_components" / "rivian"
 
 VEHICLES = {
     "truck": {"id": "truck", "name": "Truck"},
@@ -45,7 +60,11 @@ def _flow(options: dict[str, Any], keys: dict[str, bool]) -> Any:
         side_effect=lambda reason, **kwargs: {"type": "abort", "reason": reason}
     )
     flow.async_show_form = MagicMock(
-        side_effect=lambda **kwargs: {"type": "form", "errors": kwargs.get("errors")}
+        side_effect=lambda **kwargs: {
+            "type": "form",
+            "step_id": kwargs.get("step_id"),
+            "errors": kwargs.get("errors"),
+        }
     )
     flow.async_create_entry = MagicMock(
         side_effect=lambda data: {"type": "create_entry", "data": data}
@@ -313,3 +332,116 @@ async def test_cached_account_without_a_controlled_key_loads_again(
         fresh.async_refresh.assert_not_called()
     else:
         fresh.async_refresh.assert_awaited_once()
+
+
+def _keys(schema) -> set[str]:
+    return {str(key) for key in schema.schema}
+
+
+def _analytics_flow(options: dict[str, Any]) -> Any:
+    """A flow that can show the drive analytics form."""
+    flow = _flow(options, {})
+    flow.add_suggested_values_to_schema = MagicMock(
+        side_effect=lambda schema, values: schema
+    )
+    return flow
+
+
+@pytest.mark.parametrize(
+    ("analytics", "shown"),
+    [
+        ({CONF_DRIVE_ANALYTICS: True}, True),
+        ({CONF_DRIVE_ANALYTICS: False}, False),
+        ({}, False),  # off by default
+    ],
+)
+async def test_analytics_page_only_while_analytics_on(
+    analytics: dict[str, bool], shown: bool
+) -> None:
+    """The drive analytics settings follow the settings only while it's on."""
+    flow = _analytics_flow({"vehicle_image_style": "cel"})
+
+    result = await flow.async_step_settings(
+        {"vehicle_image_style": "photo"} | analytics
+    )
+
+    if shown:
+        assert result["type"] == "form"
+        assert result["step_id"] == "analytics"
+    else:
+        assert result["type"] == "create_entry"
+
+
+async def test_analytics_page_saves_both_pages() -> None:
+    """The settings and the drive analytics settings are saved together."""
+    flow = _analytics_flow({"public_key": "public", "analytics_retention_days": 365})
+
+    await flow.async_step_settings(
+        {"vehicle_image_style": "photo", CONF_DRIVE_ANALYTICS: True}
+    )
+    result = await flow.async_step_analytics(
+        {"analytics_retention_days": 30, "track_capture": False}
+    )
+
+    assert result["data"] == {
+        "public_key": "public",
+        "vehicle_image_style": "photo",
+        CONF_DRIVE_ANALYTICS: True,
+        "analytics_retention_days": 30,
+        "track_capture": False,
+    }
+
+
+async def test_analytics_off_keeps_its_settings() -> None:
+    """Turning drive analytics off skips its page and keeps its saved settings."""
+    options = {CONF_DRIVE_ANALYTICS: True, "analytics_retention_days": 30}
+    flow = _analytics_flow(options)
+
+    result = await flow.async_step_settings({CONF_DRIVE_ANALYTICS: False})
+
+    assert result["data"] == {
+        CONF_DRIVE_ANALYTICS: False,
+        "analytics_retention_days": 30,
+    }
+
+
+async def test_analytics_unchanged_go_back() -> None:
+    """Submitting both pages unchanged goes back to the menu."""
+    options = {CONF_DRIVE_ANALYTICS: True, "analytics_retention_days": 30}
+    flow = _analytics_flow(options)
+
+    await flow.async_step_settings({CONF_DRIVE_ANALYTICS: True})
+    result = await flow.async_step_analytics({"analytics_retention_days": 30})
+
+    assert result["menu"]["settings"] == "Settings"
+    flow.async_create_entry.assert_not_called()
+
+
+def test_settings_page_keeps_only_the_toggles() -> None:
+    """The drive analytics settings live on their own page, not the settings."""
+    assert _keys(SETTINGS_SCHEMA) == {
+        "vehicle_image_style",
+        "zone",
+        "drive_analytics",
+        "weather_lookups",
+    }
+    assert _keys(ANALYTICS_OPTIONS_SCHEMA) == {
+        "analytics_all_users",
+        "analytics_retention_days",
+        "track_capture",
+        "track_retention_days",
+        "track_full_detail_days",
+    }
+
+
+@pytest.mark.parametrize("path", ["strings.json", "translations/en.json"])
+def test_each_page_is_translated(path: str) -> None:
+    """Each page's labels are under that page's step."""
+    steps = json.loads((COMPONENT / path).read_text(encoding="utf-8"))["options"][
+        "step"
+    ]
+    assert set(steps["settings"]["data"]) == _keys(SETTINGS_SCHEMA)
+    assert set(steps["analytics"]["data"]) == _keys(ANALYTICS_OPTIONS_SCHEMA)
+    assert set(steps["analytics"]["data_description"]) <= _keys(
+        ANALYTICS_OPTIONS_SCHEMA
+    )

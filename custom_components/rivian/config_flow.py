@@ -28,25 +28,46 @@ from homeassistant.helpers.selector import (
     BooleanSelector,
     EntitySelector,
     EntitySelectorConfig,
+    NumberSelector,
+    NumberSelectorConfig,
+    NumberSelectorMode,
     SelectSelector,
     SelectSelectorConfig,
     SelectSelectorMode,
 )
 
 from .const import (
+    ANALYTICS_RETENTION_DAYS_MAX,
+    ANALYTICS_RETENTION_DAYS_MIN,
     CONF_ACCESS_TOKEN,
+    CONF_ANALYTICS_ALL_USERS,
+    CONF_ANALYTICS_RETENTION_DAYS,
+    CONF_DRIVE_ANALYTICS,
     CONF_MFA_VERIFIED,
     CONF_OTP,
     CONF_REFRESH_TOKEN,
+    CONF_TRACK_CAPTURE,
+    CONF_TRACK_FULL_DETAIL_DAYS,
+    CONF_TRACK_RETENTION_DAYS,
     CONF_USER_SESSION_TOKEN,
     CONF_VEHICLE_CONTROL,
     CONF_VEHICLE_IMAGE_STYLE,
     CONF_WEATHER_LOOKUPS,
+    DEFAULT_ANALYTICS_ALL_USERS,
+    DEFAULT_ANALYTICS_RETENTION_DAYS,
+    DEFAULT_DRIVE_ANALYTICS,
+    DEFAULT_TRACK_CAPTURE,
+    DEFAULT_TRACK_FULL_DETAIL_DAYS,
+    DEFAULT_TRACK_RETENTION_DAYS,
     DEFAULT_WEATHER_LOOKUPS,
     DOMAIN,
     IMAGE_STYLE_CEL,
     IMAGE_STYLE_NONE,
     IMAGE_STYLE_PHOTO,
+    TRACK_FULL_DETAIL_DAYS_MAX,
+    TRACK_FULL_DETAIL_DAYS_MIN,
+    TRACK_RETENTION_DAYS_MAX,
+    TRACK_RETENTION_DAYS_MIN,
 )
 from .coordinator import UserCoordinator
 from .helpers import get_rivian_api_from_entry, has_verified_2fa
@@ -75,13 +96,59 @@ SETTINGS_SCHEMA = vol.Schema(
             EntitySelectorConfig(domain=ZONE_DOMAIN, multiple=True)
         ),
         vol.Optional(
+            CONF_DRIVE_ANALYTICS, default=DEFAULT_DRIVE_ANALYTICS
+        ): BooleanSelector(),
+        vol.Optional(
             CONF_WEATHER_LOOKUPS, default=DEFAULT_WEATHER_LOOKUPS
         ): BooleanSelector(),
     }
 )
-_SETTINGS_DEFAULTS = {
+# Shown after the settings only while drive analytics is on (async_step_analytics)
+ANALYTICS_OPTIONS_SCHEMA = vol.Schema(
+    {
+        vol.Optional(
+            CONF_ANALYTICS_ALL_USERS, default=DEFAULT_ANALYTICS_ALL_USERS
+        ): BooleanSelector(),
+        vol.Optional(
+            CONF_ANALYTICS_RETENTION_DAYS, default=DEFAULT_ANALYTICS_RETENTION_DAYS
+        ): NumberSelector(
+            NumberSelectorConfig(
+                min=ANALYTICS_RETENTION_DAYS_MIN,
+                max=ANALYTICS_RETENTION_DAYS_MAX,
+                step=1,
+                mode=NumberSelectorMode.BOX,
+            )
+        ),
+        vol.Optional(
+            CONF_TRACK_CAPTURE, default=DEFAULT_TRACK_CAPTURE
+        ): BooleanSelector(),
+        vol.Optional(
+            CONF_TRACK_RETENTION_DAYS, default=DEFAULT_TRACK_RETENTION_DAYS
+        ): NumberSelector(
+            NumberSelectorConfig(
+                min=TRACK_RETENTION_DAYS_MIN,
+                max=TRACK_RETENTION_DAYS_MAX,
+                step=1,
+                mode=NumberSelectorMode.BOX,
+            )
+        ),
+        vol.Optional(
+            CONF_TRACK_FULL_DETAIL_DAYS, default=DEFAULT_TRACK_FULL_DETAIL_DAYS
+        ): NumberSelector(
+            NumberSelectorConfig(
+                min=TRACK_FULL_DETAIL_DAYS_MIN,
+                max=TRACK_FULL_DETAIL_DAYS_MAX,
+                step=1,
+                mode=NumberSelectorMode.BOX,
+            )
+        ),
+    }
+)
+# The settings' defaults, which an unset setting is submitted as
+_OPTION_DEFAULTS = {
     key.schema: key.default()
-    for key in SETTINGS_SCHEMA.schema
+    for schema in (SETTINGS_SCHEMA, ANALYTICS_OPTIONS_SCHEMA)
+    for key in schema.schema
     if key.default is not vol.UNDEFINED
 }
 # Menu steps for one vehicle, followed by its ID
@@ -108,6 +175,8 @@ class RivianOptionsFlow(PairingFlowMixin, OptionsFlow):
         self._vehicle_id: str | None = None
         self._enroll_task: asyncio.Task[str | None] | None = None
         self._enroll_error: str | None = None
+        # The options so far, while the drive analytics settings are shown
+        self._options: dict[str, Any] = {}
 
     def __getattr__(self, name: str) -> Any:
         """Return the step for a vehicle's menu option."""
@@ -236,17 +305,43 @@ class RivianOptionsFlow(PairingFlowMixin, OptionsFlow):
                 for key, value in self.config_entry.options.items()
                 if key not in SETTINGS_SCHEMA.schema
             } | user_input
-            # forms have no back button, so submitting without changes goes back;
-            # an unset setting is submitted as its default
-            if options == _SETTINGS_DEFAULTS | dict(self.config_entry.options):
-                return await self.async_step_init()
-            return self.async_create_entry(data=options)
+            if options.get(CONF_DRIVE_ANALYTICS, DEFAULT_DRIVE_ANALYTICS):
+                self._options = options
+                return await self.async_step_analytics()
+            return await self._async_save_options(options)
         return self.async_show_form(
             step_id="settings",
             data_schema=self.add_suggested_values_to_schema(
                 SETTINGS_SCHEMA, self.config_entry.options
             ),
         )
+
+    async def async_step_analytics(
+        self, user_input: dict[str, Any] | None = None
+    ) -> FlowResult:
+        """Change the drive analytics settings, shown only while it's on.
+
+        While it's off, they keep their saved values.
+        """
+        if user_input is not None:
+            return await self._async_save_options(self._options | user_input)
+        return self.async_show_form(
+            step_id="analytics",
+            data_schema=self.add_suggested_values_to_schema(
+                ANALYTICS_OPTIONS_SCHEMA, self._options
+            ),
+        )
+
+    async def _async_save_options(self, options: dict[str, Any]) -> FlowResult:
+        """Save changed options, or go back to the menu when nothing changed."""
+        # forms have no back button, so submitting without changes goes back;
+        # an unset setting is submitted as its default
+        defaults = {
+            key: value for key, value in _OPTION_DEFAULTS.items() if key in options
+        }
+        if options == defaults | dict(self.config_entry.options):
+            return await self.async_step_init()
+        return self.async_create_entry(data=options)
 
     async def _async_step_enable_key(
         self, vehicle_id: str, user_input: dict[str, Any] | None = None
