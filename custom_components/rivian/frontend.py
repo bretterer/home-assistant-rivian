@@ -23,6 +23,8 @@ CARDS_URL: Final = "/rivian_static"
 CARD_MODULES: Final = (
     "rivian-drive-explorer-card.js",
     "rivian-overview-card.js",
+    "rivian-places-card.js",
+    "rivian-routes-card.js",
     # Shared by the cards above (imported dynamically) and a tiny card for
     # tabs without a panel header
     "rivian-vehicle-bar.js",
