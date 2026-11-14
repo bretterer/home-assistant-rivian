@@ -21,6 +21,7 @@ TRIP_CARD_PATH = FRONTEND_DIR / TRIP_CARD_FILENAME
 # rivian-vehicle-bar.js relative to its own URL, with its own query string.
 CARDS_URL: Final = "/rivian_static"
 CARD_MODULES: Final = (
+    "rivian-drive-explorer-card.js",
     "rivian-overview-card.js",
     # Shared by the cards above (imported dynamically) and a tiny card for
     # tabs without a panel header
