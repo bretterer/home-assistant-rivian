@@ -26,6 +26,7 @@ CARD_MODULES: Final = (
     "rivian-places-card.js",
     "rivian-routes-card.js",
     "rivian-charging-card.js",
+    "rivian-efficiency-card.js",
     # Shared by the cards above (imported dynamically) and a tiny card for
     # tabs without a panel header
     "rivian-vehicle-bar.js",
