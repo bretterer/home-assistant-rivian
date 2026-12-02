@@ -39,7 +39,7 @@ Use VS Code devcontainer (recommended) - opens at port 8123. The devcontainer au
 - Sets up coordinators and forwards platform setup
 - Creates `UserCoordinator` first to get vehicle list
 - Creates a `VehicleCoordinator` per vehicle
-- Creates a single `WallboxCoordinator` for all wallboxes; if the charging API fails, setup carries on with no wallboxes (`async_load_wallboxes`)
+- Creates a single `WallboxCoordinator` for all wallboxes; if they fail to load, setup carries on with no wallboxes (`async_load_wallboxes`)
 - Stores everything in `hass.data[DOMAIN][entry_id]`
 
 **Data Coordinators (`coordinator.py`):**

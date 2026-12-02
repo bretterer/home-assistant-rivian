@@ -139,10 +139,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: RivianConfigEntry) -> bo
 async def async_load_wallboxes(coordinator: WallboxCoordinator) -> None:
     """Load the account's wallboxes without letting a failure block setup.
 
-    Wallboxes come from Rivian's separate charging API, and many accounts have
-    none. If that API fails, set up the vehicles anyway and carry on with no
-    wallboxes until the entry is next loaded. A failed login still asks the
-    user to log in again.
+    Many accounts have no wallbox. If the wallboxes fail to load, set up the
+    vehicles anyway and carry on with no wallboxes until the entry is next
+    loaded. A failed login still asks the user to log in again.
     """
     try:
         await coordinator.async_config_entry_first_refresh()
