@@ -119,7 +119,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: RivianConfigEntry) -> bo
     wallbox_coordinator = WallboxCoordinator(
         hass=hass, config_entry=entry, client=client
     )
-    await wallbox_coordinator.async_config_entry_first_refresh()
+    await async_load_wallboxes(wallbox_coordinator)
 
     entry.runtime_data = RivianData(
         api=client,
@@ -134,6 +134,23 @@ async def async_setup_entry(hass: HomeAssistant, entry: RivianConfigEntry) -> bo
     entry.async_on_unload(entry.add_update_listener(update_listener))
 
     return True
+
+
+async def async_load_wallboxes(coordinator: WallboxCoordinator) -> None:
+    """Load the account's wallboxes without letting a failure block setup.
+
+    Many accounts have no wallbox. If the wallboxes fail to load, set up the
+    vehicles anyway and carry on with no wallboxes until the entry is next
+    loaded. A failed login still asks the user to log in again.
+    """
+    try:
+        await coordinator.async_config_entry_first_refresh()
+    except ConfigEntryNotReady as err:
+        _LOGGER.warning(
+            "Could not load Rivian wallboxes, continuing without them: %s",
+            err.__cause__ or err,
+        )
+        coordinator.data = []
 
 
 async def async_migrate_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
