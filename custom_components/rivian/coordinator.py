@@ -138,6 +138,12 @@ GNSS_FIX_FIELDS = ("gnssLocation", "gnssSpeed", "gnssBearing")
 GRAPHQL_LOCATION_FIELDS = {"gnssLocation"}
 # Mean Earth radius, for the distances between position fixes in debug logs
 EARTH_RADIUS_METERS = 6_371_000
+# While navigation's position fixes (every ~5 seconds) keep coming, they set the
+# position alone. On R2 (software 2026.41.0), dynamics.vehicle.gnss's fix often
+# arrives ~10 seconds late, and GraphQL resends that same position stamped with
+# the time it sends it, so it looks newer than navigation's fix and would move
+# the tracker back
+NAVIGATION_FIX_LIVE = timedelta(seconds=30)
 # Updates are stale after this long without either any message (the client
 # resubscribes after a minute without one, and the subscriptions resend their
 # snapshot, so a working connection never goes this long), or, while awake,
@@ -528,6 +534,10 @@ class VehicleCoordinator(RivianDataUpdateCoordinator[dict[str, Any]]):
         self._motion_fix_time: datetime | None = None
         # Which source the shown position came from, for the debug logs
         self._location_source: str | None = None
+        # The newest navigation fix's time, and when it arrived; trip_progress
+        # resends its last fix after navigation ends, which doesn't count
+        self._navigation_fix_time: datetime | None = None
+        self._navigation_fix_received: datetime | None = None
         self._awake = asyncio.Event()
         # When any message last arrived, and the newest time the vehicle reported
         self._last_message: datetime | None = None
@@ -1516,6 +1526,11 @@ class VehicleCoordinator(RivianDataUpdateCoordinator[dict[str, Any]]):
         current = self._current_data()
         current_time = (current.get("gnssLocation") or {}).get("timeStamp")
         location = {"latitude": lat, "longitude": lon, "timeStamp": fix_time}
+        if self._navigation_fix_live():
+            self._log_position_fix(
+                "GraphQL", location, shown=False, reason="navigating"
+            )
+            return
         if (
             isinstance(current_time, datetime)
             and current_time.tzinfo
@@ -1561,10 +1576,15 @@ class VehicleCoordinator(RivianDataUpdateCoordinator[dict[str, Any]]):
         GraphQL's position fixes (_process_graphql_location) are often newer,
         but carry no speed or bearing, so those are compared with the fix they
         last came from rather than with the position's.
+
+        While navigation's fixes keep coming, they set the position alone: the
+        other sources' fix can be older than its time says, so a newer time
+        doesn't mean a newer position.
         """
         fix = {k: clean.pop(k) for k in GNSS_FIX_FIELDS if k in clean}
         source = "Parallax GNSS"
         lat, lon = clean.get("latitude"), clean.get("longitude")
+        navigation = False
         if (
             (fix_time := clean.get("locationTime"))
             and dt_util.utcnow() - fix_time <= NAVIGATION_FIX_MAX_AGE
@@ -1581,6 +1601,10 @@ class VehicleCoordinator(RivianDataUpdateCoordinator[dict[str, Any]]):
                 "gnssSpeed": round(clean.get("speed") or 0, 2),
                 "gnssBearing": round(clean.get("bearing") or 0, 1),
             }
+            navigation = True
+            if not self._navigation_fix_time or fix_time > self._navigation_fix_time:
+                self._navigation_fix_time = fix_time
+                self._navigation_fix_received = dt_util.utcnow()
         if not (location := fix.get("gnssLocation")):
             return
         new_time = location.get("timeStamp")
@@ -1595,13 +1619,27 @@ class VehicleCoordinator(RivianDataUpdateCoordinator[dict[str, Any]]):
             and new_time
             and (new_time <= current_time)
         )
-        self._log_position_fix(source, location, shown=shown)
+        reason = "not newer"
+        if shown and not navigation and self._navigation_fix_live():
+            shown, reason = False, "navigating"
+        self._log_position_fix(source, location, shown=shown, reason=reason)
         if not shown:
             del fix["gnssLocation"]
         clean.update(fix)
 
+    def _navigation_fix_live(self) -> bool:
+        """Return whether navigation's fixes are still coming: one with a newer
+        time arrived in the last NAVIGATION_FIX_LIVE."""
+        received = self._navigation_fix_received
+        return bool(received and dt_util.utcnow() - received <= NAVIGATION_FIX_LIVE)
+
     def _log_position_fix(
-        self, source: str, location: dict[str, Any], *, shown: bool
+        self,
+        source: str,
+        location: dict[str, Any],
+        *,
+        shown: bool,
+        reason: str = "not newer",
     ) -> None:
         """Log a position fix against the one shown, to compare the sources' timing.
 
@@ -1648,7 +1686,7 @@ class VehicleCoordinator(RivianDataUpdateCoordinator[dict[str, Any]]):
             "Vehicle %s %s position fix %s: %s",
             self.vehicle_id,
             source,
-            "shown" if shown else "kept out (not newer)",
+            "shown" if shown else f"kept out ({reason})",
             ", ".join(details),
         )
 
