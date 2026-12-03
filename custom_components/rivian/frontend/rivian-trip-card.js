@@ -617,8 +617,10 @@ if (typeof customElements !== "undefined" && !customElements.get(CARD_TYPE)) {
           color,
           chargingColor,
           // The next stop opens the Next stop sensor, and the others the
-          // Destination sensor, which lists every stop
-          onOpen: () => this._openMoreInfo(marker.next ? nextStop : undefined),
+          // Destination sensor, which lists every stop. The destination's flag
+          // always opens the Destination sensor, even when it's also next.
+          onOpen: () =>
+            this._openMoreInfo(marker.next && !marker.destination ? nextStop : undefined),
         });
         this._routeHandles.push(
           engine.addMarker(element, marker.location, {
