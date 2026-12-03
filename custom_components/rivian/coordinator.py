@@ -75,6 +75,7 @@ from .helpers import (
     departure_mutation_succeeded,
     departure_schedule_to_input,
     departure_schedules_from_message,
+    has_departure_schedules,
     redact,
     schedule_cabin_temperature,
 )
@@ -473,10 +474,15 @@ class VehicleCoordinator(RivianDataUpdateCoordinator[dict[str, Any]]):
         config_entry: ConfigEntry,
         client: Rivian,
         vehicle_id: str,
+        model: str,
     ) -> None:
         """Initialize the coordinator."""
         super().__init__(hass=hass, config_entry=config_entry, client=client)
         self.vehicle_id = vehicle_id
+        self.model = model
+        # Without them, departure schedules aren't subscribed to and the actions
+        # that use them are refused
+        self.supports_departure_schedules = has_departure_schedules(model)
         self.charging_coordinator = ChargingCoordinator(
             hass=hass, config_entry=config_entry, client=client, vehicle_id=vehicle_id
         )
@@ -641,6 +647,7 @@ class VehicleCoordinator(RivianDataUpdateCoordinator[dict[str, Any]]):
 
     async def create_departure_schedule(self, schedule: dict[str, Any]) -> None:
         """Create a departure schedule via Rivian API mutation."""
+        self._require_departure_support()
         async with self._departure_lock:
             await self._departure_schedule_mutation(
                 "createDepartureSchedule",
@@ -651,6 +658,7 @@ class VehicleCoordinator(RivianDataUpdateCoordinator[dict[str, Any]]):
         self, schedule_id: str, changes: dict[str, Any]
     ) -> None:
         """Update a departure schedule via Rivian API mutation."""
+        self._require_departure_support()
         # hold the lock across read, merge and send so a concurrent mutation cannot
         # merge its own changes against a now-stale cached schedule
         async with self._departure_lock:
@@ -680,6 +688,7 @@ class VehicleCoordinator(RivianDataUpdateCoordinator[dict[str, Any]]):
         ``keep`` is checked against the schedule as it stands just before, under the
         lock; if it returns True, the schedule isn't deleted. Returns whether it was.
         """
+        self._require_departure_support()
         async with self._departure_lock:
             await self._ensure_fresh_departure_schedules()
             self._require_departure_schedules()
@@ -778,6 +787,15 @@ class VehicleCoordinator(RivianDataUpdateCoordinator[dict[str, Any]]):
         except Exception as err:  # noqa: BLE001
             _LOGGER.debug("Unable to refresh schedules after %s: %s", key, err)
 
+    def _require_departure_support(self) -> None:
+        """Raise if the vehicle's model has no departure schedules, like the R2."""
+        if not self.supports_departure_schedules:
+            raise ServiceValidationError(
+                translation_domain=DOMAIN,
+                translation_key="departure_schedules_unsupported",
+                translation_placeholders={"model": self.model},
+            )
+
     def _require_departure_schedules(self) -> None:
         """Raise if the schedules haven't arrived, as none can be found then."""
         if self._departure_schedules is None:
@@ -813,8 +831,11 @@ class VehicleCoordinator(RivianDataUpdateCoordinator[dict[str, Any]]):
 
         ``force`` tears down and re-establishes an existing subscription to pull a
         fresh list (used after a mutation); otherwise an active subscription is left
-        in place and only a missing one is (re)established.
+        in place and only a missing one is (re)established. Not for models without
+        departure schedules, which Rivian never sends a list for.
         """
+        if not self.supports_departure_schedules:
+            return
         async with self._departure_subscribe_lock:
             if self._unsub_departure_handler and not force:
                 return
@@ -975,6 +996,7 @@ class VehicleCoordinator(RivianDataUpdateCoordinator[dict[str, Any]]):
         vehicle is near home); if they differ, the schedule fires at the wrong
         wall-clock time and may not precondition.
         """
+        self._require_departure_support()
         async with self._precondition_lock:
             # without the list, HA's current schedule can't be found to move, so
             # another would be created

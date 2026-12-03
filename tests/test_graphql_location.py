@@ -29,7 +29,11 @@ VALIDATION_ERROR = {
 def coor() -> coordinator.VehicleCoordinator:
     """A vehicle coordinator whose data is set directly."""
     coor = coordinator.VehicleCoordinator(
-        hass=MagicMock(), config_entry=MagicMock(), client=MagicMock(), vehicle_id="V"
+        hass=MagicMock(),
+        config_entry=MagicMock(),
+        client=MagicMock(),
+        vehicle_id="V",
+        model="R1T",
     )
     coor.data = {}
 
@@ -205,7 +209,11 @@ def subscribing_vehicle(
 ) -> coordinator.VehicleCoordinator:
     """A vehicle coordinator whose subscriptions start, but maybe not GraphQL's position."""
     coor = coordinator.VehicleCoordinator(
-        hass=MagicMock(), config_entry=MagicMock(), client=MagicMock(), vehicle_id="V"
+        hass=MagicMock(),
+        config_entry=MagicMock(),
+        client=MagicMock(),
+        vehicle_id="V",
+        model="R1T",
     )
     coor.data = None
     coor.last_update_success = True

@@ -85,8 +85,10 @@ def _removal(
     client: _Client,
     user_data: bool = True,
     public_key: str | None = None,
+    models: dict[str, str] | None = None,
 ) -> tuple[SimpleNamespace, SimpleNamespace]:
-    """Remove an entry whose account has the client's vehicles."""
+    """Remove an entry whose account has the client's vehicles, R1Ts by default."""
+    models = models or {}
     monkeypatch.setattr(rivian, "DEPARTURE_SCHEDULES_WAIT", 0.5)
     monkeypatch.setattr(rivian, "DEPARTURE_EMPTY_LIST_HOLD", 0.01)
     monkeypatch.setattr(rivian, "get_rivian_api_from_entry", lambda hass, entry: client)
@@ -99,7 +101,10 @@ def _removal(
             pass
 
         def get_vehicles(self) -> dict[str, Any]:
-            return {vehicle_id: {} for vehicle_id in client.schedules}
+            return {
+                vehicle_id: {"model": models.get(vehicle_id, "R1T")}
+                for vehicle_id in client.schedules
+            }
 
         def get_enrolled_phone_data(self, key: str) -> Any:
             return ("phone", {"V1": "identity"})
@@ -145,6 +150,19 @@ async def test_one_vehicle_doesnt_stop_the_next(
     await rivian.async_remove_entry(hass, entry)
 
     assert client.deleted == ["S2"]
+
+
+async def test_removal_skips_models_without_departure_schedules(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """An R2 has no list to wait for, so there's nothing to tell the user to delete."""
+    client = _Client({"V1": None, "V2": [{"id": "S2", "name": "HA Precondition Now"}]})
+    hass, entry = _removal(monkeypatch, client, models={"V1": "R2"})
+
+    await rivian.async_remove_entry(hass, entry)
+
+    assert client.deleted == ["S2"]
+    assert "V1" not in caplog.text
 
 
 async def test_failed_deletion_is_logged_and_the_phone_still_disenrolled(

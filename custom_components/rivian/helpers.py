@@ -30,6 +30,7 @@ from .const import (
     CONF_MFA_VERIFIED,
     CONF_REFRESH_TOKEN,
     CONF_USER_SESSION_TOKEN,
+    DEPARTURE_SCHEDULE_MODELS,
     DEPARTURE_SCHEDULE_SURFACES,
     DEPARTURE_SCHEDULE_TEMPERATURE_MAXIMUM,
     DEPARTURE_SCHEDULE_TEMPERATURE_MINIMUM,
@@ -139,6 +140,11 @@ def schedule_cabin_temperature(celsius: float) -> float:
         min(DEPARTURE_SCHEDULE_TEMPERATURE_MAXIMUM, round(celsius * 2) / 2),
     )
     return int(celsius) if float(celsius).is_integer() else celsius
+
+
+def has_departure_schedules(model: str) -> bool:
+    """Return whether a vehicle model has departure schedules (the R2 doesn't)."""
+    return any(supported in model for supported in DEPARTURE_SCHEDULE_MODELS)
 
 
 def departure_schedules_from_message(

@@ -132,7 +132,7 @@ Entities are available for all models (R1T, R1S and R2) unless noted otherwise.
 | Closure state                                       | Binary sensor  | Open/closed status of all closures                                                                                             |
 | Cold range notification                             | Sensor         | Whether cold weather is reducing range                                                                                         |
 | Defrost/defog                                       | Binary sensor  | Running/not running status                                                                                                     |
-| Departure schedule _name_                           | Switch         | One per schedule, to enable or disable it (see [Departure Schedules](#departure-schedules))                                    |
+| Departure schedule _name_                           | Switch         | One per schedule, to enable or disable it, R1T and R1S only (see [Departure Schedules](#departure-schedules))                  |
 | Destination                                         | Sensor         | Final stop of the active navigation trip                                                                                       |
 | Destination ETA                                     | Sensor         | Estimated arrival at the destination                                                                                           |
 | Door front left                                     | Binary sensor  | Open/closed status                                                                                                             |
@@ -299,7 +299,7 @@ These controls need a phone key paired over Bluetooth (see [Remote Vehicle Contr
 
 ### Departure Schedules
 
-Departure schedules precondition the cabin ahead of a departure time. They do not need vehicle control to be enabled or a paired phone.
+Departure schedules precondition the cabin ahead of a departure time. They do not need vehicle control to be enabled or a paired phone. They're for the R1T and R1S only; the R2 doesn't have departure schedules.
 
 Each schedule gets its own Departure schedule _name_ switch to enable or disable it. Its attributes show the schedule's settings, including the `schedule_id` the update and delete actions take. The remaining settings, including the departure time and days, are changed with the update action (Home Assistant has no multi-day selector entity, and a per-schedule time entity crowds the controls card). Schedules are created, changed and removed with actions:
 
@@ -326,9 +326,9 @@ The departure time is local to the vehicle. The temperature is entered in your H
 
 ### Precondition Cabin (keyless)
 
-On vehicles without a paired phone, the **Precondition cabin** button starts cabin preconditioning now by creating a short-lived departure schedule, which the vehicle preconditions for right away. It is created only for those vehicles, since paired vehicles already have the full Cabin Climate entity.
+On vehicles without a paired phone, the **Precondition cabin** button starts cabin preconditioning now by creating a short-lived departure schedule, which the vehicle preconditions for right away. It is created only for those vehicles, since paired vehicles already have the full Cabin Climate entity, and only for the R1T and R1S, since it needs departure schedules.
 
-The button departs in 20 minutes, at the driver's set temperature (within the 16–29 °C schedule limits). The vehicle may not precondition for a departure about 15 minutes or less away, which is why it's 20. For a different lead time or temperature, use the `rivian.precondition_cabin` action, which works for any vehicle:
+The button departs in 20 minutes, at the driver's set temperature (within the 16–29 °C schedule limits). The vehicle may not precondition for a departure about 15 minutes or less away, which is why it's 20. For a different lead time or temperature, use the `rivian.precondition_cabin` action, which works for any R1T or R1S, paired or not:
 
 ```yaml
 action: rivian.precondition_cabin

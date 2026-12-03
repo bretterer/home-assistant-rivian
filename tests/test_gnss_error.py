@@ -24,7 +24,11 @@ SENSORS = {d.key: d for ds in const.SENSORS.values() for d in ds}
 def coor() -> coordinator.VehicleCoordinator:
     """A vehicle coordinator whose data updates are kept."""
     coor = coordinator.VehicleCoordinator(
-        hass=MagicMock(), config_entry=MagicMock(), client=MagicMock(), vehicle_id="V"
+        hass=MagicMock(),
+        config_entry=MagicMock(),
+        client=MagicMock(),
+        vehicle_id="V",
+        model="R1T",
     )
     coor.data = {}
 

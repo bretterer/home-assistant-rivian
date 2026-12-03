@@ -19,6 +19,7 @@ VEHICLES = {
         "model": "R1T",
     },
     "keyless": {"id": "keyless", "vin": "KEYLESS", "name": "R1S", "model": "R1S"},
+    "r2": {"id": "r2", "vin": "R2VIN", "name": "R2", "model": "R2"},
 }
 
 
@@ -26,6 +27,7 @@ def _hass() -> tuple[SimpleNamespace, SimpleNamespace]:
     coordinators = {
         vehicle_id: MagicMock(
             has_paired_phone=lambda identity, paired=vehicle_id == "paired": paired,
+            supports_departure_schedules=vehicle_id != "r2",
             drivers_coordinator=MagicMock(
                 get_device_details=lambda identity: {"isPaired": True}
             ),
@@ -65,3 +67,16 @@ async def test_keyless_button_removed_after_pairing(
     (possible, created) = calls[-1]
     assert "PAIRED-precondition_cabin" in possible - created
     assert "KEYLESS-precondition_cabin" in created
+
+
+async def test_keyless_button_not_created_without_departure_schedules(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An R2 has no departure schedules, so a registered button is removed."""
+    calls = _stale(button, monkeypatch)
+    hass, entry = _hass()
+
+    await button.async_setup_entry(hass, entry, MagicMock())
+
+    (possible, created) = calls[-1]
+    assert "R2VIN-precondition_cabin" in possible - created

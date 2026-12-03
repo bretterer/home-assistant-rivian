@@ -1813,6 +1813,9 @@ DEPARTURE_SCHEDULE_SURFACES: Final[dict[str, str]] = {
 # Rivian rejects a departure schedule name longer than this ("Bad user input")
 DEPARTURE_SCHEDULE_NAME_MAX_LENGTH: Final[int] = 24
 PRECONDITION_SCHEDULE_NAME: Final[str] = "HA Precondition Now"
+# Models with departure schedules, matched as substrings of the vehicle's model.
+# The R2 has none: the Rivian app doesn't offer them and Rivian sends it no list.
+DEPARTURE_SCHEDULE_MODELS: Final[tuple[str, ...]] = ("R1",)
 # Keyless "precondition now": a temporary departure schedule this many minutes out
 # starts cabin preconditioning right away and runs until the departure time. The
 # vehicle may not precondition for a departure about 15 minutes or less away: on a

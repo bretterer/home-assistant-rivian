@@ -127,12 +127,14 @@ async def async_setup_entry(
             vehicle,
         )
         for vehicle_id, vehicle in vehicles.items()
-        if not coordinators[vehicle_id].has_paired_phone(
+        if coordinators[vehicle_id].supports_departure_schedules
+        and not coordinators[vehicle_id].has_paired_phone(
             vehicle.get("phone_identity_id")
         )
     ]
-    # the keyless button is only for vehicles without a paired phone; remove it from
-    # a vehicle that has since been paired, so it doesn't linger as unavailable
+    # the keyless button is only for vehicles with departure schedules and without a
+    # paired phone; remove it from the rest (an R2, or a vehicle that has since been
+    # paired), so it doesn't linger as unavailable
     async_remove_stale_entities(
         hass,
         BUTTON_DOMAIN,

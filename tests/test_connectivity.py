@@ -83,7 +83,11 @@ STATES = {
 def coor() -> coordinator.VehicleCoordinator:
     """A vehicle coordinator whose data updates are kept."""
     coor = coordinator.VehicleCoordinator(
-        hass=MagicMock(), config_entry=MagicMock(), client=MagicMock(), vehicle_id="V"
+        hass=MagicMock(),
+        config_entry=MagicMock(),
+        client=MagicMock(),
+        vehicle_id="V",
+        model="R1T",
     )
     coor.data = {}
 

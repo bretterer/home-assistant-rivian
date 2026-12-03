@@ -21,6 +21,8 @@ from homeassistant.exceptions import HomeAssistantError
 def _coordinator(data: dict[str, Any]) -> VehicleCoordinator:
     coordinator = object.__new__(VehicleCoordinator)
     coordinator.vehicle_id = "vehicle"
+    coordinator.model = "R1T"
+    coordinator.supports_departure_schedules = True
     coordinator.data = data
     return coordinator
 
@@ -553,3 +555,67 @@ async def test_overlapping_departure_subscribes_open_one() -> None:
     )
 
     coordinator.api.subscribe_for_departure_schedules.assert_awaited_once()
+
+
+class _TranslatedError(Exception):
+    """Stands in for Home Assistant's errors, keeping their translation details."""
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args)
+        self.translation_key = kwargs.get("translation_key")
+        self.translation_placeholders = kwargs.get("translation_placeholders")
+
+
+def _model_coordinator(model: str) -> VehicleCoordinator:
+    return VehicleCoordinator(
+        hass=MagicMock(),
+        config_entry=MagicMock(),
+        client=MagicMock(),
+        vehicle_id="V",
+        model=model,
+    )
+
+
+@pytest.mark.parametrize(
+    ("model", "supported"),
+    [("R1T", True), ("R1S", True), ("R2", False)],
+)
+def test_departure_schedule_support_by_model(model: str, supported: bool) -> None:
+    """The R2 has no departure schedules."""
+    assert _model_coordinator(model).supports_departure_schedules is supported
+
+
+async def test_r2_doesnt_subscribe_to_departure_schedules() -> None:
+    """Rivian never sends an R2 a list, which left its schedules out of sync."""
+    coordinator = _model_coordinator("R2")
+    coordinator.api = MagicMock(subscribe_for_departure_schedules=AsyncMock())
+
+    await coordinator._subscribe_departure_schedules(force=True)
+
+    coordinator.api.subscribe_for_departure_schedules.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "action",
+    [
+        lambda coordinator: coordinator.precondition_now(),
+        lambda coordinator: coordinator.create_departure_schedule({}),
+        lambda coordinator: coordinator.update_departure_schedule("S", {}),
+        lambda coordinator: coordinator.delete_departure_schedule("S"),
+    ],
+    ids=["precondition", "create", "update", "delete"],
+)
+async def test_r2_departure_actions_say_its_unsupported(
+    monkeypatch: pytest.MonkeyPatch, action: Any
+) -> None:
+    """Rather than that the schedules are out of sync, which retrying won't fix."""
+    monkeypatch.setattr(coordinator_module, "ServiceValidationError", _TranslatedError)
+    coordinator = _model_coordinator("R2")
+    coordinator.api = MagicMock()
+
+    with pytest.raises(_TranslatedError) as err:
+        await action(coordinator)
+
+    assert err.value.translation_key == "departure_schedules_unsupported"
+    assert err.value.translation_placeholders == {"model": "R2"}
+    coordinator.api.create_departure_schedule.assert_not_called()

@@ -92,6 +92,8 @@ def _coordinator(
 ) -> tuple[VehicleCoordinator, list[dict[str, Any]]]:
     coordinator = object.__new__(VehicleCoordinator)
     coordinator.vehicle_id = "vehicle"
+    coordinator.model = "R1T"
+    coordinator.supports_departure_schedules = True
     coordinator.data = data or {}
     coordinator.hass = SimpleNamespace(is_stopping=False)
     coordinator._departure_schedules = schedules
