@@ -39,6 +39,7 @@ from .helpers import (
     departure_mutation_succeeded,
     departure_schedules_from_message,
     get_rivian_api_from_entry,
+    has_departure_schedules,
 )
 from .services import async_setup_services
 
@@ -108,7 +109,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: RivianConfigEntry) -> bo
     vehicle_coordinators: dict[str, VehicleCoordinator] = {}
     for vehicle_id in vehicles:
         coor = VehicleCoordinator(
-            hass=hass, config_entry=entry, client=client, vehicle_id=vehicle_id
+            hass=hass,
+            config_entry=entry,
+            client=client,
+            vehicle_id=vehicle_id,
+            model=vehicles[vehicle_id]["model"],
         )
         # Without data when subscribing failed, until a retry succeeds
         await coor.async_config_entry_first_refresh()
@@ -240,7 +245,8 @@ async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
             await asyncio.gather(
                 *(
                     remove_preconditions(vehicle_id)
-                    for vehicle_id in coordinator.get_vehicles()
+                    for vehicle_id, vehicle in coordinator.get_vehicles().items()
+                    if has_departure_schedules(vehicle["model"])
                 )
             )
         if (public_key := entry.options.get("public_key")) and (

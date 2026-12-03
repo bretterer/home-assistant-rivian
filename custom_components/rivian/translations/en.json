@@ -1425,6 +1425,9 @@
     "schedule_unconfirmed": {
       "message": "Rivian didn't confirm {action} ({reason}); it may still have been applied"
     },
+    "departure_schedules_unsupported": {
+      "message": "The {model} doesn't have departure schedules"
+    },
     "schedules_out_of_sync": {
       "message": "Departure schedules are out of sync with Rivian; please try again"
     },
