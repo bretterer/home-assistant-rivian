@@ -391,3 +391,49 @@ async def test_regular_refresh_does_not_retry_a_failed_position_subscription() -
     await coor._async_update_data()
 
     coor.api.subscribe_for_vehicle_updates.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    ("bearing", "ahead"),
+    [(0.0, 111.2), (180.0, -111.2), (90.0, 0.0), (None, None)],
+    ids=["ahead", "behind", "beside", "no-bearing"],
+)
+def test_position_offset(bearing: float | None, ahead: float | None) -> None:
+    """A fix 0.001° north is about 111 m away."""
+    distance, along = coordinator.position_offset(
+        {"latitude": 40.0, "longitude": -111.0},
+        {"latitude": 40.001, "longitude": -111.0},
+        bearing,
+    )
+
+    assert distance == pytest.approx(111.2, abs=0.1)
+    assert along == (None if ahead is None else pytest.approx(ahead, abs=0.1))
+
+
+def test_position_fixes_are_logged_without_coordinates(
+    coor: coordinator.VehicleCoordinator, caplog: pytest.LogCaptureFixture
+) -> None:
+    """For #334: each fix's source, timing and offset from the shown one."""
+    caplog.set_level("DEBUG", logger=coordinator.__name__)
+    parallax_fix(coor, T0)  # heading east
+
+    # about 85 m east of Parallax's fix, so ahead along its heading
+    graphql_fix(coor, T0 + timedelta(seconds=5), lat=40.2, lon=-111.799)
+    parallax_fix(coor, T0 + timedelta(seconds=2))
+
+    lines = [
+        record.getMessage()
+        for record in caplog.records
+        if "position fix" in record.getMessage()
+    ]
+    assert lines[0].startswith("Vehicle V Parallax GNSS position fix shown")
+    assert lines[1].startswith("Vehicle V GraphQL position fix shown")
+    assert "+5.0 s from the shown Parallax GNSS fix" in lines[1]
+    assert "85 m from it, +85 m along its heading" in lines[1]
+    assert lines[2].startswith(
+        "Vehicle V Parallax GNSS position fix kept out (not newer)"
+    )
+    assert "-3.0 s from the shown GraphQL fix" in lines[2]
+    assert "-85 m along its heading" in lines[2]
+    # (the other debug lines are redacted by Home Assistant, stubbed out here)
+    assert not any("40.2" in line or "111.8" in line for line in lines)
