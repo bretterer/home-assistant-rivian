@@ -32,8 +32,8 @@ def _advertisement(name: str | None, service_uuids: list[str]) -> SimpleNamespac
 def test_is_phone_key_advertisement(
     monkeypatch: pytest.MonkeyPatch, advertisement: SimpleNamespace, expected: bool
 ) -> None:
-    """Gen 1 vehicles match by name, Gen 2 vehicles by their service UUID."""
-    # the client is stubbed in tests, so give it the name Gen 1 vehicles advertise
+    """Gen 1 R1s match by name, Gen 2 R1s and R2s by their service UUID."""
+    # the client is stubbed in tests, so give it the name Gen 1 R1s advertise
     monkeypatch.setattr(
         button.rivian_ble, "DEVICE_LOCAL_NAME", "Rivian Phone Key", raising=False
     )

@@ -73,7 +73,7 @@ BUTTONS: Final[dict[str | None, tuple[RivianButtonEntityDescription, ...]]] = {
 }
 
 
-# Sent to Gen 2 vehicles in place of a phone's device model
+# Sent to Gen 2 R1s and R2s in place of a phone's device model
 PAIRING_DEVICE_MODEL: Final = "Home Assistant"
 
 
@@ -82,8 +82,8 @@ def is_phone_key_advertisement(
 ) -> bool:
     """Return whether an advertisement may be a vehicle to pair with.
 
-    Gen 1 vehicles advertise the "Rivian Phone Key" name while in Set Up. Gen 2
-    vehicles advertise no name, only their vehicle service UUID (`service_uuid`).
+    Gen 1 R1s advertise the "Rivian Phone Key" name while in Set Up. Gen 2 R1s
+    and R2s advertise no name, only their vehicle service UUID (`service_uuid`).
     """
     return (
         service_info.advertisement.local_name == rivian_ble.DEVICE_LOCAL_NAME
@@ -217,8 +217,8 @@ class RivianPairPhoneButtonEntity(RivianVehicleControlEntity, ButtonEntity):
                 service_uuid,
             )
             try:
-                # matched in _process_more_advertisements: Gen 1 vehicles by name,
-                # Gen 2 vehicles by service UUID
+                # matched in _process_more_advertisements: Gen 1 R1s by name,
+                # Gen 2 R1s and R2s by service UUID
                 service_info = await bluetooth.async_process_advertisements(
                     self.hass,
                     _process_more_advertisements,
@@ -274,7 +274,7 @@ class RivianPairPhoneButtonEntity(RivianVehicleControlEntity, ButtonEntity):
             if search_result[1]:
                 # we found the appropriate key but pairing didn't work, so no need to continue
                 _LOGGER.warning(
-                    "Couldn't pair with the vehicle. Gen 2 vehicles and R2s can't pair "
+                    "Couldn't pair with the vehicle. Gen 2 R1s and R2s can't pair "
                     "through a Bluetooth adapter on the Home Assistant machine; use an "
                     "ESPHome Bluetooth proxy near the vehicle instead"
                 )
