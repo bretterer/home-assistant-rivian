@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, time as dt_time, timedelta
 from functools import partial
 import logging
+import math
 import time
 from typing import Any, Generic, TypeVar
 import uuid
@@ -135,6 +136,8 @@ GNSS_FIX_FIELDS = ("gnssLocation", "gnssSpeed", "gnssBearing")
 # own: if Rivian stops accepting the field, only that subscription fails (with an
 # error message, and no data) and everything else carries on
 GRAPHQL_LOCATION_FIELDS = {"gnssLocation"}
+# Mean Earth radius, for the distances between position fixes in debug logs
+EARTH_RADIUS_METERS = 6_371_000
 # Updates are stale after this long without either any message (the client
 # resubscribes after a minute without one, and the subscriptions resend their
 # snapshot, so a working connection never goes this long), or, while awake,
@@ -397,6 +400,30 @@ class UserCoordinator(RivianDataUpdateCoordinator[dict[str, Any]]):
         }
 
 
+def position_offset(
+    origin: dict[str, Any], fix: dict[str, Any], bearing: float | None
+) -> tuple[float, float | None]:
+    """Return how far a fix is from another, and how far ahead along a bearing.
+
+    In meters; the distance ahead is negative for a fix behind ``origin``, and
+    None without a bearing. An equirectangular approximation, which is close
+    enough for fixes seconds apart.
+    """
+    north = math.radians(fix["latitude"] - origin["latitude"]) * EARTH_RADIUS_METERS
+    # wrapped into [-180, 180), for fixes on either side of the 180° meridian
+    longitude = (fix["longitude"] - origin["longitude"] + 180) % 360 - 180
+    east = (
+        math.radians(longitude)
+        * EARTH_RADIUS_METERS
+        * math.cos(math.radians(origin["latitude"]))
+    )
+    distance = math.hypot(north, east)
+    if bearing is None:
+        return distance, None
+    heading = math.radians(bearing)
+    return distance, north * math.cos(heading) + east * math.sin(heading)
+
+
 def precondition_departure(now: datetime, lead_minutes: int) -> datetime:
     """Return the departure for a temporary precondition schedule.
 
@@ -499,6 +526,8 @@ class VehicleCoordinator(RivianDataUpdateCoordinator[dict[str, Any]]):
         # Time of the fix gnssSpeed and gnssBearing last came from, which can be
         # older than gnssLocation's when GraphQL's fix is the newer position
         self._motion_fix_time: datetime | None = None
+        # Which source the shown position came from, for the debug logs
+        self._location_source: str | None = None
         self._awake = asyncio.Event()
         # When any message last arrived, and the newest time the vehicle reported
         self._last_message: datetime | None = None
@@ -1486,12 +1515,15 @@ class VehicleCoordinator(RivianDataUpdateCoordinator[dict[str, Any]]):
         self._note_report(fix_time)
         current = self._current_data()
         current_time = (current.get("gnssLocation") or {}).get("timeStamp")
+        location = {"latitude": lat, "longitude": lon, "timeStamp": fix_time}
         if (
             isinstance(current_time, datetime)
             and current_time.tzinfo
             and fix_time <= current_time
         ):
+            self._log_position_fix("GraphQL", location, shown=False)
             return
+        self._log_position_fix("GraphQL", location, shown=True)
         self.async_set_updated_data(
             current
             | {
@@ -1531,6 +1563,7 @@ class VehicleCoordinator(RivianDataUpdateCoordinator[dict[str, Any]]):
         last came from rather than with the position's.
         """
         fix = {k: clean.pop(k) for k in GNSS_FIX_FIELDS if k in clean}
+        source = "Parallax GNSS"
         lat, lon = clean.get("latitude"), clean.get("longitude")
         if (
             (fix_time := clean.get("locationTime"))
@@ -1538,6 +1571,7 @@ class VehicleCoordinator(RivianDataUpdateCoordinator[dict[str, Any]]):
             and lat is not None
             and lon is not None
         ):
+            source = "navigation"
             fix = {
                 "gnssLocation": {
                     "latitude": round(lat, 6),
@@ -1556,13 +1590,67 @@ class VehicleCoordinator(RivianDataUpdateCoordinator[dict[str, Any]]):
         elif new_time:
             self._motion_fix_time = new_time
         current = self._current_data().get("gnssLocation") or {}
-        if (
+        shown = not (
             (current_time := current.get("timeStamp"))
             and new_time
             and (new_time <= current_time)
-        ):
+        )
+        self._log_position_fix(source, location, shown=shown)
+        if not shown:
             del fix["gnssLocation"]
         clean.update(fix)
+
+    def _log_position_fix(
+        self, source: str, location: dict[str, Any], *, shown: bool
+    ) -> None:
+        """Log a position fix against the one shown, to compare the sources' timing.
+
+        The position comes from Parallax's GNSS, navigation and GraphQL, the newest
+        fix shown, so when the tracker jumps or lags this shows each source's fix
+        times and where its fixes land. The position is only logged relative to
+        the shown fix, never as coordinates, as debug logs get posted in issues.
+        Called before a shown fix replaces the current one.
+        """
+        previous_source = self._location_source
+        if shown:
+            self._location_source = source
+        if not _LOGGER.isEnabledFor(logging.DEBUG):
+            return
+        fix_time = location.get("timeStamp")
+        current = self._current_data().get("gnssLocation") or {}
+        current_time = current.get("timeStamp")
+        details = [
+            f"from {fix_time.isoformat() if fix_time else 'an unknown time'}",
+        ]
+        if fix_time:
+            age = (dt_util.utcnow() - fix_time).total_seconds()
+            details.append(f"received {age:.1f} s later")
+        if fix_time and current_time:
+            newer = (fix_time - current_time).total_seconds()
+            details.append(
+                f"{newer:+.1f} s from the shown {previous_source or 'unknown'} fix"
+            )
+        if all(
+            isinstance(position.get(key), int | float)
+            for position in (location, current)
+            for key in ("latitude", "longitude")
+        ):
+            bearing = (self._current_data().get("gnssBearing") or {}).get("value")
+            distance, ahead = position_offset(
+                current,
+                location,
+                bearing if isinstance(bearing, int | float) else None,
+            )
+            details.append(f"{distance:.0f} m from it")
+            if ahead is not None:
+                details.append(f"{ahead:+.0f} m along its heading")
+        _LOGGER.debug(
+            "Vehicle %s %s position fix %s: %s",
+            self.vehicle_id,
+            source,
+            "shown" if shown else "kept out (not newer)",
+            ", ".join(details),
+        )
 
     def _current_data(self) -> dict[str, Any]:
         """Return the current data, or the default vehicle state before any."""
