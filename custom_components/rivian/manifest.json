@@ -2,6 +2,7 @@
   "domain": "rivian",
   "name": "Rivian (Unofficial)",
   "after_dependencies": ["bluetooth_adapters", "frontend", "http"],
+  "categories": ["vehicles_transport.cars_evs", "energy.ev_charging"],
   "codeowners": ["@bretterer"],
   "config_flow": true,
   "documentation": "https://github.com/bretterer/home-assistant-rivian",
