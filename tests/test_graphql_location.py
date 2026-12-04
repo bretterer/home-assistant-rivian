@@ -154,30 +154,8 @@ def navigation_fix(
     coor: coordinator.VehicleCoordinator, at: datetime, lat: float
 ) -> None:
     """Deliver a trip_progress fix taken at `at`, received then."""
-    decoded = {
-        "timestamp": at,
-        "latitude": lat,
-        "longitude": -111.7,
-        "locationTime": at,
-        "speed": 25.0,
-        "bearing": 180.0,
-    }
-    message = {
-        "payload": {
-            "data": {
-                "parallaxMessages": {
-                    "rvm": "navigation.navigation_service.trip_progress",
-                    "payload": "",
-                    "timestamp": at.timestamp() * 1000,
-                }
-            }
-        }
-    }
-    with (
-        patch.object(coordinator, "decode_parallax_message", return_value=decoded),
-        patch.object(coordinator.dt_util, "utcnow", return_value=at),
-    ):
-        coor._process_parallax_data(message)
+    with patch.object(coordinator.dt_util, "utcnow", return_value=at):
+        navigation_fix_resent(coor, at, lat)
 
 
 def navigation_fix_resent(
@@ -256,6 +234,7 @@ def test_positions_ignored_while_navigating_are_logged(
     deliver: Any,
     source: str,
 ) -> None:
+    """Positions kept out while navigating say why in the debug log."""
     caplog.set_level("DEBUG", logger=coordinator.__name__)
     navigating(coor)
 
@@ -295,6 +274,7 @@ def test_resent_navigation_fix_does_not_keep_navigation_live(
 def test_other_positions_are_used_once_navigation_stops(
     coor: coordinator.VehicleCoordinator, deliver: Any
 ) -> None:
+    """Once navigation's fixes stop coming, the other sources set the position."""
     navigating(coor)
 
     later = T0 + timedelta(seconds=10) + coordinator.NAVIGATION_FIX_LIVE

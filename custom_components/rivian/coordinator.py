@@ -139,7 +139,7 @@ GRAPHQL_LOCATION_FIELDS = {"gnssLocation"}
 # Mean Earth radius, for the distances between position fixes in debug logs
 EARTH_RADIUS_METERS = 6_371_000
 # While navigation's position fixes (every ~5 seconds) keep coming, they set the
-# position alone. On R2 (software 2026.41.0), dynamics.vehicle.gnss's fix often
+# position alone. On an R2 (software 2026.41.0), dynamics.vehicle.gnss's fix often
 # arrives ~10 seconds late, and GraphQL resends that same position stamped with
 # the time it sends it, so it looks newer than navigation's fix and would move
 # the tracker back
@@ -1628,8 +1628,11 @@ class VehicleCoordinator(RivianDataUpdateCoordinator[dict[str, Any]]):
         clean.update(fix)
 
     def _navigation_fix_live(self) -> bool:
-        """Return whether navigation's fixes are still coming: one with a newer
-        time arrived in the last NAVIGATION_FIX_LIVE."""
+        """Return whether navigation's fixes are still coming.
+
+        That is, whether one with a newer time arrived in the last
+        NAVIGATION_FIX_LIVE.
+        """
         received = self._navigation_fix_received
         return bool(received and dt_util.utcnow() - received <= NAVIGATION_FIX_LIVE)
 
