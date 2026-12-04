@@ -1605,8 +1605,10 @@ class VehicleCoordinator(RivianDataUpdateCoordinator[dict[str, Any]]):
     ) -> None:
         """Log a position fix against the one shown, to compare the sources' timing.
 
-        For #334, where a fix about once a minute lands behind the others. The
-        position is only logged relative to the shown fix, never as coordinates.
+        The position comes from Parallax's GNSS, navigation and GraphQL, the newest
+        fix shown, so when the tracker jumps or lags this shows each source's fix
+        times and where its fixes land. The position is only logged relative to
+        the shown fix, never as coordinates, as debug logs get posted in issues.
         Called before a shown fix replaces the current one.
         """
         previous_source = self._location_source

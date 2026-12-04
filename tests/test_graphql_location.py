@@ -432,7 +432,7 @@ def test_position_offset_across_the_180th_meridian(
 def test_position_fixes_are_logged_without_coordinates(
     coor: coordinator.VehicleCoordinator, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """For #334: each fix's source, timing and offset from the shown one."""
+    """Each fix's source, timing and offset from the shown one."""
     caplog.set_level("DEBUG", logger=coordinator.__name__)
     parallax_fix(coor, T0)  # heading east
 
