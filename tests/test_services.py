@@ -556,28 +556,37 @@ async def test_send_location_destination(
 
 
 def test_send_location_destination_is_trimmed(hass: SimpleNamespace) -> None:
+    """Spaces around a destination are dropped before it's sent."""
     schema = _register(hass)[1][services.SERVICE_SEND_LOCATION]
     data = schema({"device_id": "d", "destination": " 123 Main St, Boulder "})
     assert data["destination"] == "123 Main St, Boulder"
 
 
-@pytest.mark.parametrize(
-    "data",
-    [
-        {"destination": "   "},
-        {
-            "destination": "REI Denver",
-            "location": {"latitude": 39.05, "longitude": -94.48},
-        },
-    ],
-    ids=["blank-destination", "destination-and-location"],
-)
-def test_send_location_schema_rejects(
-    hass: SimpleNamespace, data: dict[str, Any]
-) -> None:
+def test_send_location_schema_rejects(hass: SimpleNamespace) -> None:
+    """A destination of only spaces is refused."""
     schema = _register(hass)[1][services.SERVICE_SEND_LOCATION]
     with pytest.raises(vol.Invalid):
-        schema({"device_id": "d"} | data)
+        schema({"device_id": "d", "destination": "   "})
+
+
+def test_send_location_schema_leaves_both_to_the_action(hass: SimpleNamespace) -> None:
+    """The schema doesn't exclude either field, so the action's own error is shown."""
+    schema = _register(hass)[1][services.SERVICE_SEND_LOCATION]
+    assert not any(isinstance(key, vol.Exclusive) for key in schema.schema)
+
+
+async def test_send_location_refuses_location_and_destination(
+    monkeypatch: pytest.MonkeyPatch, hass: SimpleNamespace, coordinator: MagicMock
+) -> None:
+    """A location and a destination together fail the action, and nothing is sent."""
+    monkeypatch.setattr(services, "ServiceValidationError", _TranslatedError)
+    share = _sharing(coordinator, ACCEPTED)
+    send = _handlers(hass)[services.SERVICE_SEND_LOCATION]
+
+    with pytest.raises(_TranslatedError) as err:
+        await send(_location_call(destination="REI Denver"))
+    assert err.value.translation_key == "location_and_destination"
+    share.assert_not_awaited()
 
 
 async def test_send_location_checks_permission(

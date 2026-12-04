@@ -1471,11 +1471,14 @@
     "pet_comfort_on": {
       "message": "Pet comfort is on: make sure there are no pets inside, then turn it off with its switch"
     },
+    "location_and_destination": {
+      "message": "Send either a location or a destination, not both"
+    },
     "location_failed": {
       "message": "Couldn't send the location to Rivian: {error}"
     },
     "location_rejected": {
-      "message": "Rivian didn't accept the location"
+      "message": "Rivian didn't accept the location or destination"
     },
     "location_unknown": {
       "message": "The vehicle's location is unknown"

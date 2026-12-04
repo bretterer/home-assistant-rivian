@@ -156,9 +156,9 @@ SEND_LOCATION_SCHEMA: Final = vol.Schema(
         vol.Required(ATTR_DEVICE_ID): cv.string,
         # Home Assistant's home location when both are left out, as the location
         # selector shows it on the map when empty
-        vol.Exclusive(ATTR_LOCATION, "place"): LOCATION_SCHEMA,
-        # text Rivian looks up, instead of coordinates
-        vol.Exclusive(ATTR_DESTINATION, "place"): vol.All(
+        vol.Optional(ATTR_LOCATION): LOCATION_SCHEMA,
+        # text Rivian looks up, instead of coordinates; the action refuses both
+        vol.Optional(ATTR_DESTINATION): vol.All(
             cv.string, str.strip, vol.Length(min=1)
         ),
     }
@@ -385,6 +385,10 @@ def async_setup_services(hass: HomeAssistant) -> None:
     async def send_location(call: ServiceCall) -> None:
         """Send a location to the vehicle's navigation."""
         coordinator = await _async_get_controlled_vehicle(hass, call)
+        if ATTR_LOCATION in call.data and ATTR_DESTINATION in call.data:
+            raise ServiceValidationError(
+                translation_domain=DOMAIN, translation_key="location_and_destination"
+            )
         if (location := call.data.get(ATTR_DESTINATION)) is None:
             # plain "lat,lng", as a Google Maps link to coordinates sent the vehicle
             # to an earlier destination instead. Fixed decimals, as the default
