@@ -150,6 +150,142 @@ def test_newer_parallax_fix_replaces_graphql(
     assert coor.data["gnssLocation"]["latitude"] == 40.3
 
 
+def navigation_fix(
+    coor: coordinator.VehicleCoordinator, at: datetime, lat: float
+) -> None:
+    """Deliver a trip_progress fix taken at `at`, received then."""
+    with patch.object(coordinator.dt_util, "utcnow", return_value=at):
+        navigation_fix_resent(coor, at, lat)
+
+
+def navigation_fix_resent(
+    coor: coordinator.VehicleCoordinator, at: datetime, lat: float
+) -> None:
+    """Deliver a trip_progress fix taken at `at`, received at the current time."""
+    decoded = {
+        "timestamp": coordinator.dt_util.utcnow(),
+        "latitude": lat,
+        "longitude": -111.7,
+        "locationTime": at,
+        "speed": 25.0,
+        "bearing": 180.0,
+    }
+    message = {
+        "payload": {
+            "data": {
+                "parallaxMessages": {
+                    "rvm": "navigation.navigation_service.trip_progress",
+                    "payload": "",
+                    "timestamp": coordinator.dt_util.utcnow().timestamp() * 1000,
+                }
+            }
+        }
+    }
+    with patch.object(coordinator, "decode_parallax_message", return_value=decoded):
+        coor._process_parallax_data(message)
+
+
+def navigating(coor: coordinator.VehicleCoordinator) -> None:
+    """Navigation fixes every 5 s, the last at T0 + 10 s."""
+    for seconds, lat in ((0, 40.10), (5, 40.11), (10, 40.12)):
+        navigation_fix(coor, T0 + timedelta(seconds=seconds), lat=lat)
+
+
+def test_parallax_position_is_ignored_while_navigating(
+    coor: coordinator.VehicleCoordinator,
+) -> None:
+    """Seen on an R2 (2026.41.0): Parallax's fix can arrive ~10 s late, so an
+    old position can carry a time after navigation's latest. The position
+    stays; speed and bearing still update from a newer fix."""
+    navigating(coor)
+
+    with patch.object(
+        coordinator.dt_util, "utcnow", return_value=T0 + timedelta(seconds=11)
+    ):
+        parallax_fix(coor, T0 + timedelta(seconds=11), lat=40.10, speed=20.0)
+
+    assert coor.data["gnssLocation"]["latitude"] == 40.12
+    assert coor.data["gnssLocation"]["timeStamp"] == T0 + timedelta(seconds=10)
+    assert coor.data["gnssSpeed"]["value"] == 20.0
+
+
+def test_graphql_position_is_ignored_while_navigating(
+    coor: coordinator.VehicleCoordinator,
+) -> None:
+    """GraphQL resends Parallax's position stamped with the time it sends it,
+    so a ~10 s old position looks newer than navigation's latest fix."""
+    navigating(coor)
+
+    with patch.object(
+        coordinator.dt_util, "utcnow", return_value=T0 + timedelta(seconds=12)
+    ):
+        graphql_fix(coor, T0 + timedelta(seconds=11, milliseconds=500), lat=40.10)
+
+    assert coor.data["gnssLocation"]["latitude"] == 40.12
+
+
+@pytest.mark.parametrize(
+    ("deliver", "source"),
+    [(parallax_fix, "Parallax GNSS"), (graphql_fix, "GraphQL")],
+)
+def test_positions_ignored_while_navigating_are_logged(
+    coor: coordinator.VehicleCoordinator,
+    caplog: pytest.LogCaptureFixture,
+    deliver: Any,
+    source: str,
+) -> None:
+    """Positions kept out while navigating say why in the debug log."""
+    caplog.set_level("DEBUG", logger=coordinator.__name__)
+    navigating(coor)
+
+    with patch.object(
+        coordinator.dt_util, "utcnow", return_value=T0 + timedelta(seconds=12)
+    ):
+        deliver(coor, T0 + timedelta(seconds=11), lat=40.10)
+
+    lines = [r.getMessage() for r in caplog.records if "position fix" in r.getMessage()]
+    assert lines[-1].startswith(
+        f"Vehicle V {source} position fix kept out (navigating)"
+    )
+
+
+@pytest.mark.parametrize("deliver", [parallax_fix, graphql_fix])
+def test_resent_navigation_fix_does_not_keep_navigation_live(
+    coor: coordinator.VehicleCoordinator, deliver: Any
+) -> None:
+    """After navigation ends, trip_progress keeps resending its last fix."""
+    navigating(coor)
+    later = T0 + timedelta(seconds=10) + coordinator.NAVIGATION_FIX_LIVE
+    # the last fix (T0 + 10 s) again, received just before `later`
+    with patch.object(
+        coordinator.dt_util, "utcnow", return_value=later - timedelta(seconds=1)
+    ):
+        navigation_fix_resent(coor, T0 + timedelta(seconds=10), lat=40.12)
+
+    with patch.object(
+        coordinator.dt_util, "utcnow", return_value=later + timedelta(seconds=1)
+    ):
+        deliver(coor, later, lat=40.3)
+
+    assert coor.data["gnssLocation"]["latitude"] == 40.3
+
+
+@pytest.mark.parametrize("deliver", [parallax_fix, graphql_fix])
+def test_other_positions_are_used_once_navigation_stops(
+    coor: coordinator.VehicleCoordinator, deliver: Any
+) -> None:
+    """Once navigation's fixes stop coming, the other sources set the position."""
+    navigating(coor)
+
+    later = T0 + timedelta(seconds=10) + coordinator.NAVIGATION_FIX_LIVE
+    with patch.object(
+        coordinator.dt_util, "utcnow", return_value=later + timedelta(seconds=1)
+    ):
+        deliver(coor, later, lat=40.3)
+
+    assert coor.data["gnssLocation"]["latitude"] == 40.3
+
+
 @pytest.mark.parametrize(
     "message",
     [
