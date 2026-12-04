@@ -6,7 +6,6 @@ import asyncio
 import logging
 import platform
 from typing import Final
-from uuid import UUID
 
 from bleak import BLEDevice
 from home_assistant_bluetooth import BluetoothServiceInfoBleak
@@ -72,6 +71,24 @@ BUTTONS: Final[dict[str | None, tuple[RivianButtonEntityDescription, ...]]] = {
         ),
     ),
 }
+
+
+# Sent to Gen 2 vehicles in place of a phone's device model
+PAIRING_DEVICE_MODEL: Final = "Home Assistant"
+
+
+def is_phone_key_advertisement(
+    service_info: BluetoothServiceInfoBleak, service_uuid: str
+) -> bool:
+    """Return whether an advertisement may be a vehicle to pair with.
+
+    Gen 1 vehicles advertise the "Rivian Phone Key" name while in Set Up. Gen 2
+    vehicles advertise no name, only their vehicle service UUID (`service_uuid`).
+    """
+    return (
+        service_info.advertisement.local_name == rivian_ble.DEVICE_LOCAL_NAME
+        or service_uuid in service_info.service_uuids
+    )
 
 
 PRECONDITION_BUTTON: Final[RivianButtonEntityDescription] = (
@@ -180,34 +197,42 @@ class RivianPairPhoneButtonEntity(RivianVehicleControlEntity, ButtonEntity):
         )
 
         rivian_phone_keys = set()
+        service_uuid = rivian_ble.vehicle_service_uuid(vehicle["vas_id"])
 
         def _process_more_advertisements(
             service_info: BluetoothServiceInfoBleak,
         ) -> bool:
-            if service_info.address in rivian_phone_keys:
+            if service_info.address in rivian_phone_keys or (
+                not is_phone_key_advertisement(service_info, service_uuid)
+            ):
                 return False
             _LOGGER.debug("Found %s (RSSI: %s)", service_info.device, service_info.rssi)
             rivian_phone_keys.add(service_info.address)
             return True
 
         async def _find_phone_key() -> tuple[BLEDevice, bool] | None:
-            _LOGGER.debug("Searching for %s", rivian_ble.DEVICE_LOCAL_NAME)
+            _LOGGER.debug(
+                "Searching for %s or a vehicle advertising %s",
+                rivian_ble.DEVICE_LOCAL_NAME,
+                service_uuid,
+            )
             try:
+                # matched in _process_more_advertisements: Gen 1 vehicles by name,
+                # Gen 2 vehicles by service UUID
                 service_info = await bluetooth.async_process_advertisements(
                     self.hass,
                     _process_more_advertisements,
-                    {"local_name": rivian_ble.DEVICE_LOCAL_NAME, "connectable": True},
+                    {"connectable": True},
                     BluetoothScanningMode.ACTIVE,
                     30,
                 )
                 return (
                     service_info.device,
-                    str(UUID(vehicle["vas_id"])) in service_info.service_uuids,
+                    service_uuid in service_info.service_uuids,
                 )
             except Exception as ex:  # noqa: BLE001
                 _LOGGER.error(
-                    "%s not found%s",
-                    rivian_ble.DEVICE_LOCAL_NAME,
+                    "No vehicle in Set Up for this key found%s",
                     ("" if isinstance(ex, asyncio.TimeoutError) else f": {ex}"),
                 )
                 return None
@@ -226,6 +251,7 @@ class RivianPairPhoneButtonEntity(RivianVehicleControlEntity, ButtonEntity):
                 vehicle["vas_id"],
                 vehicle["public_key"],
                 self._config_entry.options.get("private_key"),
+                device_model=PAIRING_DEVICE_MODEL,
             ):
                 _LOGGER.debug("Querying API to validate vehicle pairing was successful")
                 await asyncio.sleep(10)
@@ -247,6 +273,11 @@ class RivianPairPhoneButtonEntity(RivianVehicleControlEntity, ButtonEntity):
                 return
             if search_result[1]:
                 # we found the appropriate key but pairing didn't work, so no need to continue
+                _LOGGER.warning(
+                    "Couldn't pair with the vehicle. Gen 2 vehicles and R2s can't pair "
+                    "through a Bluetooth adapter on the Home Assistant machine; use an "
+                    "ESPHome Bluetooth proxy near the vehicle instead"
+                )
                 break
 
         _LOGGER.debug("Unable to complete pairing")
