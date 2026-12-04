@@ -410,8 +410,10 @@ def position_offset(
     enough for fixes seconds apart.
     """
     north = math.radians(fix["latitude"] - origin["latitude"]) * EARTH_RADIUS_METERS
+    # wrapped into [-180, 180), for fixes on either side of the 180° meridian
+    longitude = (fix["longitude"] - origin["longitude"] + 180) % 360 - 180
     east = (
-        math.radians(fix["longitude"] - origin["longitude"])
+        math.radians(longitude)
         * EARTH_RADIUS_METERS
         * math.cos(math.radians(origin["latitude"]))
     )

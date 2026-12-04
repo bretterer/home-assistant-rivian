@@ -410,6 +410,25 @@ def test_position_offset(bearing: float | None, ahead: float | None) -> None:
     assert along == (None if ahead is None else pytest.approx(ahead, abs=0.1))
 
 
+@pytest.mark.parametrize(
+    ("origin", "fix", "ahead"),
+    [(179.9995, -179.9995, 85.2), (-179.9995, 179.9995, -85.2)],
+    ids=["eastward", "westward"],
+)
+def test_position_offset_across_the_180th_meridian(
+    origin: float, fix: float, ahead: float
+) -> None:
+    """Fixes 0.001° apart either side of it are near, not most of the way round."""
+    distance, along = coordinator.position_offset(
+        {"latitude": 40.0, "longitude": origin},
+        {"latitude": 40.0, "longitude": fix},
+        90.0,  # heading east
+    )
+
+    assert distance == pytest.approx(85.2, abs=0.1)
+    assert along == pytest.approx(ahead, abs=0.1)
+
+
 def test_position_fixes_are_logged_without_coordinates(
     coor: coordinator.VehicleCoordinator, caplog: pytest.LogCaptureFixture
 ) -> None:
