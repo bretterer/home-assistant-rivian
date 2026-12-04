@@ -295,7 +295,7 @@ These controls need a phone key paired over Bluetooth (see [Remote Vehicle Contr
 | Steering wheel heat        | Switch  | Turn on/off steering wheel heat                                                                                                                          |
 | Tonneau                    | Cover   | Open/close tonneau, R1T with a powered tonneau only                                                                                                      |
 | Wake                       | Button  | Wake vehicle                                                                                                                                             |
-| Windows                    | Cover   | Vent/close all windows                                                                                                                                   |
+| Windows                    | Cover   | Vent/close all windows, R1T and R1S only                                                                                                                 |
 
 ### Departure Schedules
 
