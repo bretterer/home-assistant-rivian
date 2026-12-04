@@ -59,7 +59,7 @@ The configuration flow is as follows:
 
 In addition to viewing vehicle data, it is also possible to issue certain vehicle commands remotely via Home Assistant as you would in the Rivian mobile app.
 
-**Note:** Remote vehicle control isn't supported yet for Gen2 R1T and R1S vehicles (2025 model year and later) or the R2. Their Bluetooth hardware changed, and how they complete the secure pairing process hasn't been figured out yet.
+**Note:** Pairing Gen2 R1T and R1S vehicles (2025 model year and later) and the R2 is in beta and hasn't been confirmed on a vehicle yet. They pair only through an [ESP32 Bluetooth proxy](https://esphome.io/projects/?type=bluetooth), not a Bluetooth adapter on the Home Assistant machine: Linux's Bluetooth system can't see their pairing service.
 
 To enable this feature, you need to have:
 
@@ -258,7 +258,7 @@ Entities are available for all models (R1T, R1S and R2) unless noted otherwise.
 
 ### Remote Vehicle Controls
 
-These controls need a phone key paired over Bluetooth (see [Remote Vehicle Control](#remote-vehicle-control)), which isn't possible yet for Gen2 R1T and R1S vehicles or the R2. Otherwise, they're available for all models unless noted, and some also depend on the features your vehicle reports.
+These controls need a phone key paired over Bluetooth (see [Remote Vehicle Control](#remote-vehicle-control)), which is in beta for Gen2 R1T and R1S vehicles and the R2. Otherwise, they're available for all models unless noted, and some also depend on the features your vehicle reports.
 
 | Name                       | Domain  | Description                                                                                                                                              |
 | -------------------------- | ------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
