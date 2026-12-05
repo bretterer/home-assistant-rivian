@@ -8,18 +8,18 @@ from typing import Any, Final
 from rivian import VehicleCommand
 
 from homeassistant.components.cover import (
+    DOMAIN as COVER_DOMAIN,
     CoverDeviceClass,
     CoverEntity,
     CoverEntityFeature,
 )
-from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
-from homeassistant.helpers.entity_platform import AddEntitiesCallback
+from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
-from .const import ATTR_COORDINATOR, ATTR_VEHICLE, DOMAIN
-from .coordinator import VehicleCoordinator
+from .coordinator import RivianConfigEntry
 from .data_classes import RivianCoverEntityDescription
 from .entity import RivianVehicleControlEntity
+from .helpers import async_remove_stale_entities
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -46,6 +46,10 @@ COVERS: Final[dict[str | None, tuple[RivianCoverEntityDescription, ...]]] = {
                 command=VehicleCommand.OPEN_FRUNK
             ),
         ),
+    ),
+    # Like the Rivian app, only for vehicles that can open and close their
+    # windows remotely (not the R2)
+    "WINDOWS_CMD": (
         RivianCoverEntityDescription(
             key="windows",
             device_class=CoverDeviceClass.WINDOW,
@@ -127,12 +131,13 @@ COVERS: Final[dict[str | None, tuple[RivianCoverEntityDescription, ...]]] = {
 
 
 async def async_setup_entry(
-    hass: HomeAssistant, entry: ConfigEntry, async_add_entities: AddEntitiesCallback
+    hass: HomeAssistant,
+    entry: RivianConfigEntry,
+    async_add_entities: AddConfigEntryEntitiesCallback,
 ) -> None:
     """Set up the cover entities."""
-    data: dict[str, Any] = hass.data[DOMAIN][entry.entry_id]
-    vehicles: dict[str, dict[str, Any]] = data[ATTR_VEHICLE]
-    coordinators: dict[str, VehicleCoordinator] = data[ATTR_COORDINATOR][ATTR_VEHICLE]
+    vehicles = entry.runtime_data.vehicles
+    coordinators = entry.runtime_data.vehicle_coordinators
 
     entities = [
         RivianCoverEntity(coordinators[vehicle_id], entry, description, vehicle)
@@ -142,6 +147,20 @@ async def async_setup_entry(
         if feature is None or feature in (vehicle.get("supported_features", []))
         for description in descriptions
     ]
+    # earlier versions created the windows cover for every vehicle; remove it from
+    # those that report their features without WINDOWS_CMD, like the R2
+    async_remove_stale_entities(
+        hass,
+        COVER_DOMAIN,
+        (
+            f"{vehicle['vin']}-{description.key}"
+            for vehicle in vehicles.values()
+            if (features := vehicle.get("supported_features"))
+            and "WINDOWS_CMD" not in features
+            for description in COVERS["WINDOWS_CMD"]
+        ),
+        (entity.unique_id for entity in entities),
+    )
     async_add_entities(entities)
 
 
