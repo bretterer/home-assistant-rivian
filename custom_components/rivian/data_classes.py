@@ -63,9 +63,6 @@ class RivianCoverEntityDescription(CoverEntityDescription):
     is_closing: Callable[[VehicleCoordinator], bool] | None = None
     # Whether closing is currently possible, e.g. not with a cable plugged in
     can_close: Callable[[VehicleCoordinator], bool] | None = None
-    # Models (matched as substrings of the vehicle's model) to create it for;
-    # None for all
-    models: tuple[str, ...] | None = None
 
 
 @dataclass(kw_only=True)
