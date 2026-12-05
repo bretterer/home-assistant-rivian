@@ -8,18 +8,18 @@ from typing import Any, Final
 from rivian import VehicleCommand
 
 from homeassistant.components.cover import (
+    DOMAIN as COVER_DOMAIN,
     CoverDeviceClass,
     CoverEntity,
     CoverEntityFeature,
 )
-from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
-from homeassistant.helpers.entity_platform import AddEntitiesCallback
+from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
-from .const import ATTR_COORDINATOR, ATTR_VEHICLE, DOMAIN
-from .coordinator import VehicleCoordinator
+from .coordinator import RivianConfigEntry
 from .data_classes import RivianCoverEntityDescription
 from .entity import RivianVehicleControlEntity
+from .helpers import async_remove_stale_entities
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -50,6 +50,9 @@ COVERS: Final[dict[str | None, tuple[RivianCoverEntityDescription, ...]]] = {
             key="windows",
             device_class=CoverDeviceClass.WINDOW,
             translation_key="windows",
+            # The R2 can't open or close its windows remotely, even from the
+            # Rivian app
+            models=("R1",),
             is_closed=lambda coor: not any(coor.get(key) == "open" for key in WINDOWS),
             # Not "moving", which doesn't say which way
             is_opening=lambda coor: coor.get("windowsNextAction") == "opening",
@@ -127,12 +130,13 @@ COVERS: Final[dict[str | None, tuple[RivianCoverEntityDescription, ...]]] = {
 
 
 async def async_setup_entry(
-    hass: HomeAssistant, entry: ConfigEntry, async_add_entities: AddEntitiesCallback
+    hass: HomeAssistant,
+    entry: RivianConfigEntry,
+    async_add_entities: AddConfigEntryEntitiesCallback,
 ) -> None:
     """Set up the cover entities."""
-    data: dict[str, Any] = hass.data[DOMAIN][entry.entry_id]
-    vehicles: dict[str, dict[str, Any]] = data[ATTR_VEHICLE]
-    coordinators: dict[str, VehicleCoordinator] = data[ATTR_COORDINATOR][ATTR_VEHICLE]
+    vehicles = entry.runtime_data.vehicles
+    coordinators = entry.runtime_data.vehicle_coordinators
 
     entities = [
         RivianCoverEntity(coordinators[vehicle_id], entry, description, vehicle)
@@ -141,8 +145,27 @@ async def async_setup_entry(
         for feature, descriptions in COVERS.items()
         if feature is None or feature in (vehicle.get("supported_features", []))
         for description in descriptions
+        if _for_model(description, vehicle["model"])
     ]
+    # earlier versions created the windows cover for the R2 too
+    async_remove_stale_entities(
+        hass,
+        COVER_DOMAIN,
+        (
+            f"{vehicle['vin']}-{description.key}"
+            for vehicle in vehicles.values()
+            for descriptions in COVERS.values()
+            for description in descriptions
+            if not _for_model(description, vehicle["model"])
+        ),
+        (entity.unique_id for entity in entities),
+    )
     async_add_entities(entities)
+
+
+def _for_model(description: RivianCoverEntityDescription, model: str) -> bool:
+    """Return whether a cover is created for a vehicle model."""
+    return description.models is None or any(m in model for m in description.models)
 
 
 class RivianCoverEntity(RivianVehicleControlEntity, CoverEntity):
