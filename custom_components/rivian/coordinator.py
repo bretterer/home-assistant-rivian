@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 import asyncio
-from collections.abc import Awaitable, Callable, Coroutine
+from collections.abc import Awaitable, Callable, Collection, Coroutine
 import contextlib
 from dataclasses import dataclass
 from datetime import UTC, datetime, time as dt_time, timedelta
@@ -508,6 +508,7 @@ class VehicleCoordinator(RivianDataUpdateCoordinator[dict[str, Any]]):
         client: Rivian,
         vehicle_id: str,
         model: str,
+        supported_features: Collection[str] | None = None,
     ) -> None:
         """Initialize the coordinator."""
         super().__init__(hass=hass, config_entry=config_entry, client=client)
@@ -515,7 +516,9 @@ class VehicleCoordinator(RivianDataUpdateCoordinator[dict[str, Any]]):
         self.model = model
         # Without them, departure schedules aren't subscribed to and the actions
         # that use them are refused
-        self.supports_departure_schedules = has_departure_schedules(model)
+        self.supports_departure_schedules = has_departure_schedules(
+            model, supported_features
+        )
         self.charging_coordinator = ChargingCoordinator(
             hass=hass, config_entry=config_entry, client=client, vehicle_id=vehicle_id
         )

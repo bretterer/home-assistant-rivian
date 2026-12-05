@@ -114,6 +114,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: RivianConfigEntry) -> bo
             client=client,
             vehicle_id=vehicle_id,
             model=vehicles[vehicle_id]["model"],
+            supported_features=vehicles[vehicle_id].get("supported_features"),
         )
         # Without data when subscribing failed, until a retry succeeds
         await coor.async_config_entry_first_refresh()
@@ -246,7 +247,9 @@ async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
                 *(
                     remove_preconditions(vehicle_id)
                     for vehicle_id, vehicle in coordinator.get_vehicles().items()
-                    if has_departure_schedules(vehicle["model"])
+                    if has_departure_schedules(
+                        vehicle["model"], vehicle.get("supported_features")
+                    )
                 )
             )
         if (public_key := entry.options.get("public_key")) and (

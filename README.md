@@ -27,6 +27,8 @@ This integration will not share user or vehicle data outside Home Assistant, a s
 
 ![Home Assistant Rivian Card](.github/images/home_assistant_rivian_entity_card.jpg)
 
+<!-- ha-marketplace:exclude-start -->
+
 ## Installation
 
 1. Use the Marketplace. In the Marketplace's menu, choose **Custom repositories** and add `https://github.com/bretterer/home-assistant-rivian` as an **Integration** (adding a repository asks you to connect GitHub first). Then open **Rivian (Unofficial)** and install it. Now skip to 7.
@@ -37,7 +39,12 @@ This integration will not share user or vehicle data outside Home Assistant, a s
 5. Download _all_ the files from the `custom_components/rivian/` directory (folder) in this repository.
 6. Place the files you downloaded in the new directory (folder) you created.
 7. Restart Home Assistant.
-8. [![Add Integration][add-integration-badge]][add-integration] or in the Home Assistant UI go to **Settings** > **Devices & services**, select **Add integration** and search for "Rivian (Unofficial)".
+
+<!-- ha-marketplace:exclude-end -->
+
+## Setup
+
+[![Add Integration][add-integration-badge]][add-integration] or in the Home Assistant UI go to **Settings** > **Devices & services**, select **Add integration** and search for "Rivian (Unofficial)".
 
 ## Configuration
 
@@ -295,7 +302,7 @@ These controls need a phone key paired over Bluetooth (see [Remote Vehicle Contr
 | Steering wheel heat        | Switch  | Turn on/off steering wheel heat                                                                                                                          |
 | Tonneau                    | Cover   | Open/close tonneau, R1T with a powered tonneau only                                                                                                      |
 | Wake                       | Button  | Wake vehicle                                                                                                                                             |
-| Windows                    | Cover   | Vent/close all windows, R1T and R1S only                                                                                                                 |
+| Windows                    | Cover   | Vent/close all windows, vehicles that report remote window control only (not the R2)                                                                     |
 
 ### Departure Schedules
 

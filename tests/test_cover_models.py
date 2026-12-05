@@ -1,4 +1,4 @@
-"""Tests for which covers each vehicle model gets."""
+"""Tests for which covers a vehicle gets from its supported features."""
 
 from __future__ import annotations
 
@@ -7,12 +7,12 @@ from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock, patch
 
-import pytest
-
 from custom_components.rivian import cover
 
 
-def setup(model: str, *, paired: bool = True) -> tuple[set[str], set[str]]:
+def setup(
+    features: list[str], *, model: str = "R1T", paired: bool = True
+) -> tuple[set[str], set[str]]:
     """Set up covers for one vehicle; return the added keys and the stale IDs."""
     vehicle = {
         "id": "V",
@@ -20,7 +20,7 @@ def setup(model: str, *, paired: bool = True) -> tuple[set[str], set[str]]:
         "name": "Vehicle",
         "model": model,
         "phone_identity_id": "P" if paired else None,
-        "supported_features": [],
+        "supported_features": features,
     }
     entry = MagicMock(entry_id="E")
     entry.runtime_data = SimpleNamespace(
@@ -37,20 +37,27 @@ def setup(model: str, *, paired: bool = True) -> tuple[set[str], set[str]]:
     )
 
 
-@pytest.mark.parametrize("model", ["R1T", "R1S"])
-def test_r1_has_windows(model: str) -> None:
-    """R1s get the frunk and windows covers."""
-    assert setup(model) == ({"frunk", "windows"}, set())
+def test_windows_cmd_adds_windows() -> None:
+    """A vehicle that reports WINDOWS_CMD gets the windows cover."""
+    assert setup(["PVS_BD_CMD", "WINDOWS_CMD"]) == ({"frunk", "windows"}, set())
 
 
-def test_r2_has_no_windows_cover() -> None:
-    """The R2 has no windows cover, and one earlier versions created is removed.
+def test_no_windows_cmd_removes_windows() -> None:
+    """Without WINDOWS_CMD, like the R2, an earlier windows cover is removed.
 
-    It can't open or close its windows remotely, even from the Rivian app.
+    The Rivian app then shows the windows' state only, with no control.
     """
-    assert setup("R2") == ({"frunk"}, {"VIN1-windows"})
+    assert setup(["PVS_BD_CMD", "LIFTGATE_CMD"], model="R2") == (
+        {"frunk", "liftgate"},
+        {"VIN1-windows"},
+    )
 
 
-def test_unpaired_r1_keeps_its_windows_cover() -> None:
-    """An unpaired R1 gets no covers, but its windows cover isn't removed."""
-    assert setup("R1T", paired=False) == (set(), set())
+def test_unpaired_vehicle_keeps_its_windows_cover() -> None:
+    """An unpaired vehicle gets no covers, but its windows cover isn't removed."""
+    assert setup(["WINDOWS_CMD"], paired=False) == (set(), set())
+
+
+def test_no_features_keeps_windows_cover() -> None:
+    """Without a feature list, the windows cover isn't created or removed."""
+    assert setup([]) == ({"frunk"}, set())

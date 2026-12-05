@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Collection, Iterable
 from copy import deepcopy
 import logging
 from typing import Any
@@ -30,6 +30,7 @@ from .const import (
     CONF_MFA_VERIFIED,
     CONF_REFRESH_TOKEN,
     CONF_USER_SESSION_TOKEN,
+    DEPARTURE_SCHEDULE_FEATURE,
     DEPARTURE_SCHEDULE_MODELS,
     DEPARTURE_SCHEDULE_SURFACES,
     DEPARTURE_SCHEDULE_TEMPERATURE_MAXIMUM,
@@ -142,8 +143,16 @@ def schedule_cabin_temperature(celsius: float) -> float:
     return int(celsius) if float(celsius).is_integer() else celsius
 
 
-def has_departure_schedules(model: str) -> bool:
-    """Return whether a vehicle model has departure schedules (the R2 doesn't)."""
+def has_departure_schedules(
+    model: str, supported_features: Collection[str] | None = None
+) -> bool:
+    """Return whether a vehicle has departure schedules (the R2 doesn't).
+
+    Like the Rivian app, which shows them only for vehicles with SCHED_DPRT. Without
+    a feature list, it goes by model.
+    """
+    if supported_features:
+        return DEPARTURE_SCHEDULE_FEATURE in supported_features
     return any(supported in model for supported in DEPARTURE_SCHEDULE_MODELS)
 
 
