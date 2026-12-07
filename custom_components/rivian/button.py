@@ -91,6 +91,16 @@ def is_phone_key_advertisement(
     )
 
 
+def is_local_bluez_device(device: BLEDevice) -> bool:
+    """Return whether a local BlueZ adapter found the device.
+
+    Only then can BlueZ be set to pairable. A device found by a local adapter
+    carries BlueZ's properties in its details; one found by a Bluetooth proxy
+    carries only the proxy's source and the address type.
+    """
+    return isinstance(details := device.details, dict) and "props" in details
+
+
 PRECONDITION_BUTTON: Final[RivianButtonEntityDescription] = (
     RivianButtonEntityDescription(
         key="precondition_cabin",
@@ -238,9 +248,8 @@ class RivianPairPhoneButtonEntity(RivianVehicleControlEntity, ButtonEntity):
                 return None
 
         while search_result := await _find_phone_key():
-            if platform.system() == "Linux":
+            if platform.system() == "Linux" and is_local_bluez_device(search_result[0]):
                 _LOGGER.debug("Making sure BT controller can be paired")
-                # TODO: find out how BT proxy presents itself to avoid invalid warnings
                 if not await rivian_ble.set_bluez_pairable(search_result[0]):
                     _LOGGER.warning(
                         "Couldn't set BT controller to pairable, phone pairing may fail"

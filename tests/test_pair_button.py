@@ -7,7 +7,10 @@ from types import SimpleNamespace
 import pytest
 
 from custom_components.rivian import button
-from custom_components.rivian.button import is_phone_key_advertisement
+from custom_components.rivian.button import (
+    is_local_bluez_device,
+    is_phone_key_advertisement,
+)
 
 SERVICE_UUID = "01234567-89ab-cdef-0123-456789abcdef"
 
@@ -38,3 +41,24 @@ def test_is_phone_key_advertisement(
         button.rivian_ble, "DEVICE_LOCAL_NAME", "Rivian Phone Key", raising=False
     )
     assert is_phone_key_advertisement(advertisement, SERVICE_UUID) is expected
+
+
+@pytest.mark.parametrize(
+    ("details", "expected"),
+    [
+        (
+            {
+                "source": "00:11:22:33:44:55",
+                "path": "/org/bluez/hci0/dev_AA_BB_CC_DD_EE_FF",
+                "props": {"Adapter": "/org/bluez/hci0"},
+            },
+            True,
+        ),
+        ({"source": "66:77:88:99:AA:BB", "address_type": 1}, False),
+        (None, False),
+    ],
+    ids=["local-adapter", "proxy", "no-details"],
+)
+def test_is_local_bluez_device(details: object, expected: bool) -> None:
+    """Only a device found by a local BlueZ adapter gets BlueZ set to pairable."""
+    assert is_local_bluez_device(SimpleNamespace(details=details)) is expected
