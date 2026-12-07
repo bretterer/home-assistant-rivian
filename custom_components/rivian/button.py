@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable
 import logging
 import platform
 from typing import Final
@@ -99,6 +100,61 @@ def is_local_bluez_device(device: BLEDevice) -> bool:
     carries only the proxy's source and the address type.
     """
     return isinstance(details := device.details, dict) and "props" in details
+
+
+# How long to look for a vehicle in Set Up, and how recent its advertisement must be.
+# Home Assistant replays the last advertisement it stored, however old, and Gen 2
+# R1s and R2s change their address, so an old one can point at an address the
+# vehicle no longer uses.
+PAIRING_SEARCH_TIMEOUT: Final = 30
+VEHICLE_ADVERTISEMENT_MAX_AGE: Final = 10
+# Home Assistant doesn't pass on a repeat of an identical advertisement, so the
+# search also checks its latest advertisements this often
+PAIRING_SEARCH_POLL_INTERVAL: Final = 1
+
+
+async def async_wait_for_vehicle(
+    hass: HomeAssistant,
+    accept: Callable[[BluetoothServiceInfoBleak], bool],
+    timeout: float = PAIRING_SEARCH_TIMEOUT,
+) -> BluetoothServiceInfoBleak:
+    """Return the first recent connectable advertisement that `accept` takes.
+
+    Raises TimeoutError if none arrives within `timeout` seconds.
+    """
+    found: asyncio.Future[BluetoothServiceInfoBleak] = hass.loop.create_future()
+
+    def _check(service_info: BluetoothServiceInfoBleak) -> None:
+        if (
+            not found.done()
+            and bluetooth.MONOTONIC_TIME() - service_info.time
+            <= VEHICLE_ADVERTISEMENT_MAX_AGE
+            and accept(service_info)
+        ):
+            found.set_result(service_info)
+
+    unregister = bluetooth.async_register_callback(
+        hass,
+        lambda service_info, _change: _check(service_info),
+        {"connectable": True},
+        BluetoothScanningMode.ACTIVE,
+    )
+    active_scan = hass.async_create_task(
+        bluetooth.async_request_active_scan(hass, timeout)
+    )
+    try:
+        async with asyncio.timeout(timeout):
+            while not found.done():
+                for service_info in bluetooth.async_discovered_service_info(
+                    hass, connectable=True
+                ):
+                    _check(service_info)
+                if not found.done():
+                    await asyncio.wait({found}, timeout=PAIRING_SEARCH_POLL_INTERVAL)
+            return found.result()
+    finally:
+        unregister()
+        active_scan.cancel()
 
 
 PRECONDITION_BUTTON: Final[RivianButtonEntityDescription] = (
@@ -229,12 +285,8 @@ class RivianPairPhoneButtonEntity(RivianVehicleControlEntity, ButtonEntity):
             try:
                 # matched in _process_more_advertisements: Gen 1 R1s by name,
                 # Gen 2 R1s and R2s by service UUID
-                service_info = await bluetooth.async_process_advertisements(
-                    self.hass,
-                    _process_more_advertisements,
-                    {"connectable": True},
-                    BluetoothScanningMode.ACTIVE,
-                    30,
+                service_info = await async_wait_for_vehicle(
+                    self.hass, _process_more_advertisements
                 )
                 return (
                     service_info.device,
@@ -282,11 +334,18 @@ class RivianPairPhoneButtonEntity(RivianVehicleControlEntity, ButtonEntity):
                 return
             if search_result[1]:
                 # we found the appropriate key but pairing didn't work, so no need to continue
-                _LOGGER.warning(
-                    "Couldn't pair with the vehicle. Gen 2 R1s and R2s can't pair "
-                    "through a Bluetooth adapter on the Home Assistant machine; use an "
-                    "ESPHome Bluetooth proxy near the vehicle instead"
-                )
+                if is_local_bluez_device(search_result[0]):
+                    _LOGGER.warning(
+                        "Couldn't pair with the vehicle. Gen 2 R1s and R2s can't pair "
+                        "through a Bluetooth adapter on the Home Assistant machine; "
+                        "use an ESPHome Bluetooth proxy near the vehicle instead"
+                    )
+                else:
+                    _LOGGER.warning(
+                        "Couldn't pair with the vehicle through the Bluetooth proxy. "
+                        "Make sure the proxy runs a current ESPHome version and is "
+                        "near the vehicle, then try again"
+                    )
                 break
 
         _LOGGER.debug("Unable to complete pairing")
