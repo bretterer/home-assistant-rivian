@@ -80,18 +80,81 @@ BUTTONS: Final[dict[str | None, tuple[RivianButtonEntityDescription, ...]]] = {
 PAIRING_DEVICE_MODEL: Final = "Home Assistant"
 
 
+# Rivian's Bluetooth company ID, under which each of the vehicle's radios
+# ("sensors") advertises its role
+RIVIAN_MANUFACTURER_ID: Final = 2369
+SENSOR_LOCATIONS: Final = ("none", "exterior", "interior")
+SENSOR_ROLES: Final = ("none", "primary", "secondary")
+
+
+def decode_sensor(
+    service_info: BluetoothServiceInfoBleak,
+) -> tuple[str, str, int | None] | None:
+    """Return the role, location and node ID of the radio that advertised.
+
+    The first byte's top bit marks the compact layout: then bit 6 is set for the
+    primary radio, bits 4-5 give its location (0 exterior, 1 interior) and bits
+    0-3 its node ID. Otherwise the first three bytes give location, role and node.
+    None if the advertisement has no Rivian manufacturer data.
+    """
+    if not (data := service_info.manufacturer_data.get(RIVIAN_MANUFACTURER_ID)):
+        return None
+    if data[0] & 0x80:
+        return (
+            "primary" if data[0] & 0x40 else "secondary",
+            {0: "exterior", 1: "interior"}.get((data[0] >> 4) & 3, "none"),
+            data[0] & 0x0F,
+        )
+    return (
+        SENSOR_ROLES[data[1]] if len(data) > 1 and data[1] < 3 else "none",
+        SENSOR_LOCATIONS[data[0]] if data[0] < 3 else "none",
+        data[2] if len(data) > 2 else None,
+    )
+
+
+def describe_sensor(service_info: BluetoothServiceInfoBleak) -> str:
+    """Describe which of the vehicle's radios sent an advertisement."""
+    if (sensor := decode_sensor(service_info)) is None:
+        return "no Rivian manufacturer data"
+    role, location, node = sensor
+    data = service_info.manufacturer_data[RIVIAN_MANUFACTURER_ID]
+    return f"{role} {location} radio, node {node} ({data.hex()})"
+
+
 def is_phone_key_advertisement(
     service_info: BluetoothServiceInfoBleak, service_uuid: str
 ) -> bool:
     """Return whether an advertisement may be a vehicle to pair with.
 
     Gen 1 R1s advertise the "Rivian Phone Key" name while in Set Up. Gen 2 R1s
-    and R2s advertise no name, only their vehicle service UUID (`service_uuid`).
+    and R2s advertise no name, only their vehicle service UUID (`service_uuid`),
+    and from several radios. Only the primary one bonds; the others reject
+    pairing, so an advertisement from one of them is skipped. One without the
+    radio's role is still taken.
     """
-    return (
-        service_info.advertisement.local_name == rivian_ble.DEVICE_LOCAL_NAME
-        or service_uuid in service_info.service_uuids
+    if service_info.advertisement.local_name == rivian_ble.DEVICE_LOCAL_NAME:
+        return True
+    return service_uuid in service_info.service_uuids and (
+        (sensor := decode_sensor(service_info)) is None or sensor[0] == "primary"
     )
+
+
+def log_matching_advertisements(hass: HomeAssistant, service_uuid: str) -> None:
+    """Log every recent advertisement from the vehicle, from each of its radios."""
+    now = bluetooth.MONOTONIC_TIME()
+    for service_info in bluetooth.async_discovered_service_info(hass, connectable=True):
+        if (
+            service_info.advertisement.local_name == rivian_ble.DEVICE_LOCAL_NAME
+            or service_uuid in service_info.service_uuids
+        ):
+            _LOGGER.debug(
+                "Advertising: %s (RSSI: %s, %.0f s ago, source: %s): %s",
+                service_info.address,
+                service_info.rssi,
+                now - service_info.time,
+                service_info.source,
+                describe_sensor(service_info),
+            )
 
 
 def is_local_bluez_device(device: BLEDevice) -> bool:
@@ -326,6 +389,7 @@ class RivianPairPhoneButtonEntity(RivianVehicleControlEntity, ButtonEntity):
                 service_info = await async_wait_for_vehicle(
                     self.hass, _process_more_advertisements
                 )
+                log_matching_advertisements(self.hass, service_uuid)
                 return (
                     service_info.device,
                     service_uuid in service_info.service_uuids,

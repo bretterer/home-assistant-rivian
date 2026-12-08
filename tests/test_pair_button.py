@@ -12,6 +12,7 @@ from custom_components.rivian import button
 from custom_components.rivian.button import (
     async_forget_proxy_bond,
     async_wait_for_vehicle,
+    describe_sensor,
     is_local_bluez_device,
     is_phone_key_advertisement,
 )
@@ -19,9 +20,13 @@ from custom_components.rivian.button import (
 SERVICE_UUID = "01234567-89ab-cdef-0123-456789abcdef"
 
 
-def _advertisement(name: str | None, service_uuids: list[str]) -> SimpleNamespace:
+def _advertisement(
+    name: str | None, service_uuids: list[str], sensor: bytes | None = None
+) -> SimpleNamespace:
     return SimpleNamespace(
-        advertisement=SimpleNamespace(local_name=name), service_uuids=service_uuids
+        advertisement=SimpleNamespace(local_name=name),
+        service_uuids=service_uuids,
+        manufacturer_data={} if sensor is None else {2369: sensor},
     )
 
 
@@ -33,18 +38,57 @@ def _advertisement(name: str | None, service_uuids: list[str]) -> SimpleNamespac
         (_advertisement(None, ["00000000-89ab-cdef-0123-456789abcdef"]), False),
         (_advertisement("Rivian Phone", []), False),
         (_advertisement(None, []), False),
+        (_advertisement(None, [SERVICE_UUID], bytes.fromhex("010103aabbcc")), True),
+        (_advertisement(None, [SERVICE_UUID], bytes.fromhex("010204aabbcc")), False),
+        (_advertisement(None, [SERVICE_UUID], bytes([0xC3])), True),
+        (_advertisement(None, [SERVICE_UUID], bytes([0x92])), False),
     ],
-    ids=["gen1-name", "gen2-service", "other-vehicle", "other-name", "nothing"],
+    ids=[
+        "gen1-name",
+        "gen2-service",
+        "other-vehicle",
+        "other-name",
+        "nothing",
+        "primary-radio",
+        "secondary-radio",
+        "compact-primary",
+        "compact-secondary",
+    ],
 )
 def test_is_phone_key_advertisement(
     monkeypatch: pytest.MonkeyPatch, advertisement: SimpleNamespace, expected: bool
 ) -> None:
-    """Gen 1 R1s match by name, Gen 2 R1s and R2s by their service UUID."""
+    """Gen 1 R1s match by name, Gen 2 R1s and R2s by service UUID and primary radio."""
     # the client is stubbed in tests, so give it the name Gen 1 R1s advertise
     monkeypatch.setattr(
         button.rivian_ble, "DEVICE_LOCAL_NAME", "Rivian Phone Key", raising=False
     )
     assert is_phone_key_advertisement(advertisement, SERVICE_UUID) is expected
+
+
+@pytest.mark.parametrize(
+    ("data", "expected"),
+    [
+        (bytes([0xC3]), "primary exterior radio, node 3 (c3)"),
+        (bytes([0x92]), "secondary interior radio, node 2 (92)"),
+        (bytes([1, 1, 0]), "primary exterior radio, node 0 (010100)"),
+        (bytes([2, 2, 5]), "secondary interior radio, node 5 (020205)"),
+        (None, "no Rivian manufacturer data"),
+    ],
+    ids=[
+        "compact-primary",
+        "compact-secondary",
+        "full-primary",
+        "full-secondary",
+        "none",
+    ],
+)
+def test_describe_sensor(data: bytes | None, expected: str) -> None:
+    """The radio's role comes from Rivian's manufacturer data, as in the app."""
+    service_info = SimpleNamespace(
+        manufacturer_data={} if data is None else {button.RIVIAN_MANUFACTURER_ID: data}
+    )
+    assert describe_sensor(service_info) == expected
 
 
 @pytest.mark.parametrize(
