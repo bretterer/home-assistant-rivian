@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from types import SimpleNamespace
-from typing import Self
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -163,27 +163,12 @@ async def test_wait_for_vehicle_times_out(monkeypatch: pytest.MonkeyPatch) -> No
 
 
 class _FakeBleakClient:
-    """Bleak client whose unpair does what the test asks."""
+    """Connected bleak client whose unpair does what the test asks."""
 
-    connected = 0
-    disconnected = 0
-
-    def __init__(self, unpair: object, *, connect_error: Exception | None = None):
+    def __init__(self, unpair: object) -> None:
         self._unpair = unpair
-        self._connect_error = connect_error
         self.unpaired = False
-
-    def __call__(self, device: object, timeout: float) -> _FakeBleakClient:
-        return self
-
-    async def __aenter__(self) -> Self:
-        if self._connect_error:
-            raise self._connect_error
-        self.connected += 1
-        return self
-
-    async def __aexit__(self, *exc: object) -> None:
-        self.disconnected += 1
+        self.disconnected = 0
 
     async def unpair(self) -> None:
         if isinstance(self._unpair, Exception):
@@ -191,6 +176,9 @@ class _FakeBleakClient:
         if self._unpair == "hang":
             await asyncio.Event().wait()
         self.unpaired = True
+
+    async def disconnect(self) -> None:
+        self.disconnected += 1
 
 
 @pytest.mark.parametrize(
@@ -203,20 +191,20 @@ async def test_forget_proxy_bond(
 ) -> None:
     """The bond is removed while connected; failures and silence are ignored."""
     client = _FakeBleakClient(unpair)
-    monkeypatch.setattr(button, "BleakClient", client)
+    connect = AsyncMock(return_value=client)
+    monkeypatch.setattr(button, "establish_connection", connect)
     monkeypatch.setattr(button, "PROXY_UNPAIR_TIMEOUT", 0.01)
-    monkeypatch.setattr(button.rivian_ble, "CONNECT_TIMEOUT", 10, raising=False)
-    await async_forget_proxy_bond(SimpleNamespace())
+    await async_forget_proxy_bond(SimpleNamespace(name=None, address="proxy"))
+    assert connect.call_args.args[0] is button.BleakClient
     assert client.unpaired is unpaired
-    assert client.connected == client.disconnected == 1
+    assert client.disconnected == 1
 
 
 async def test_forget_proxy_bond_no_connection(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Not reaching the vehicle is left to pairing to report."""
-    client = _FakeBleakClient(None, connect_error=TimeoutError())
-    monkeypatch.setattr(button, "BleakClient", client)
-    monkeypatch.setattr(button.rivian_ble, "CONNECT_TIMEOUT", 10, raising=False)
-    await async_forget_proxy_bond(SimpleNamespace())
-    assert not client.unpaired
+    monkeypatch.setattr(
+        button, "establish_connection", AsyncMock(side_effect=TimeoutError())
+    )
+    await async_forget_proxy_bond(SimpleNamespace(name=None, address="proxy"))

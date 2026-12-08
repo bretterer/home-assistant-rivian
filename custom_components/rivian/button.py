@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable
+import contextlib
 import logging
 import platform
 from typing import Final
 
 from bleak import BleakClient, BLEDevice
+from bleak_retry_connector import establish_connection
 from home_assistant_bluetooth import BluetoothServiceInfoBleak
 from rivian import VehicleCommand
 import rivian.ble as rivian_ble
@@ -115,14 +117,21 @@ async def async_forget_proxy_bond(device: BLEDevice) -> None:
     the proxy may only match the vehicle's changing address to it then. Having no
     bond to remove is fine.
     """
+    client: BleakClient | None = None
     try:
-        async with BleakClient(device, timeout=rivian_ble.CONNECT_TIMEOUT) as client:
-            async with asyncio.timeout(PROXY_UNPAIR_TIMEOUT):
-                await client.unpair()
+        client = await establish_connection(
+            BleakClient, device, device.name or device.address
+        )
+        async with asyncio.timeout(PROXY_UNPAIR_TIMEOUT):
+            await client.unpair()
     except Exception as ex:  # noqa: BLE001
         _LOGGER.debug("No earlier bond with %s removed: %r", device, ex)
     else:
         _LOGGER.debug("Removed an earlier bond with %s", device)
+    finally:
+        if client is not None:
+            with contextlib.suppress(Exception):
+                await client.disconnect()
 
 
 # How long to look for a vehicle in Set Up, and how recent its advertisement must be.
