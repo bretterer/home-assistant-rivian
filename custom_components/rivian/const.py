@@ -34,6 +34,10 @@ VERSION = "0.0.0"
 ISSUE_URL = "https://github.com/bretterer/home-assistant-rivian/issues"
 ISSUE_STATE_VALUES_CHANGED = "state_values_changed"
 ISSUE_RATE_LIMITED = "rate_limited"
+# a vehicle with HA's phone key enrolled but not paired; the issue ID adds its ID
+ISSUE_PAIR_VEHICLE = "pair_vehicle"
+# the same issue while Rivian hasn't yet confirmed a key the vehicle bonded with
+ISSUE_PAIR_UNCONFIRMED = "pair_vehicle_unconfirmed"
 
 # Config properties
 CONF_ACCESS_TOKEN = "access_token"

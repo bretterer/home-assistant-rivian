@@ -23,20 +23,98 @@
   "options": {
     "step": {
       "init": {
+        "title": "Rivian options",
+        "menu_options": {
+          "settings": "Settings"
+        }
+      },
+      "settings": {
+        "title": "Settings",
         "data": {
           "vehicle_image_style": "Vehicle image style",
-          "vehicle_control": "Enable vehicle control (experimental and at your own risk)",
           "zone": "Limit vehicle control to the following zones",
           "weather_lookups": "Outside temperature sensor (from Open-Meteo)"
         },
         "data_description": {
           "weather_lookups": "When on, each vehicle gets an Outside temperature sensor from the public Open-Meteo API. Only the vehicle's location, rounded to about 1 km, is sent. When off, nothing is sent."
+        },
+        "description": "To go back to the menu, select **Submit** without changing anything."
+      },
+      "add_key": {
+        "title": "Set up a phone key",
+        "description": "Home Assistant adds a phone key named **{key}** to {vehicle}, using one of its phone key slots, then walks you through pairing it in the vehicle. Vehicle control is experimental and at your own risk.",
+        "menu_options": {
+          "add_key_confirm": "Add the key",
+          "init": "Cancel"
+        }
+      },
+      "remove_key": {
+        "title": "Remove a phone key",
+        "description": "Home Assistant removes its phone key (**{key}**) from {vehicle}, and the vehicle's controls are removed from Home Assistant. To control it again, you'll need to set up and pair a new key.",
+        "menu_options": {
+          "remove_key_confirm": "Remove the key",
+          "init": "Cancel"
+        }
+      },
+      "pair_instructions": {
+        "title": "Pair with {vehicle}",
+        "description": "1. In {vehicle}, open **Settings** (⚙️) and go to **Drivers and keys**. A newly added key can take a few seconds to show up there.\n2. Select **Set up** next to **{key}**.\n3. Select **Submit** here.\n\nHome Assistant then looks for the vehicle for up to 30 seconds and pairs with it. A Bluetooth adapter or ESPHome Bluetooth proxy must be near the vehicle. Gen 2 R1s and R2s pair only through an ESPHome Bluetooth proxy."
+      },
+      "pair_not_found": {
+        "title": "Vehicle not found",
+        "description": "Couldn't find {vehicle} in Set up for the key **{key}**. Set up times out in the vehicle, so make sure it's still showing. A Bluetooth adapter or ESPHome Bluetooth proxy must be near the vehicle. Gen 2 R1s and R2s pair only through an ESPHome Bluetooth proxy.",
+        "menu_options": {
+          "pair": "Try again",
+          "pair_later": "Pair later"
+        }
+      },
+      "pair_failed": {
+        "title": "Pairing failed",
+        "description": "Found {vehicle}, but pairing with it failed. Make sure the vehicle is still in Set up for the key **{key}**, then try again. If it keeps failing, make sure the Bluetooth proxy runs a current ESPHome version and is near the vehicle.",
+        "menu_options": {
+          "pair": "Try again",
+          "pair_later": "Pair later"
+        }
+      },
+      "pair_local_adapter": {
+        "title": "An ESPHome Bluetooth proxy is needed",
+        "description": "{vehicle} was found by a Bluetooth adapter on the Home Assistant machine, which can't pair with Gen 2 R1s and R2s. Set up an ESPHome Bluetooth proxy near the vehicle, then try again.",
+        "menu_options": {
+          "pair": "Try again",
+          "pair_later": "Pair later"
+        }
+      },
+      "pair_in_progress": {
+        "title": "Already pairing",
+        "description": "Home Assistant is already pairing with {vehicle} in another window. Wait for it to finish, then try again.",
+        "menu_options": {
+          "pair": "Try again",
+          "pair_later": "Pair later"
+        }
+      },
+      "pair_unconfirmed": {
+        "title": "Waiting for Rivian",
+        "description": "{vehicle} paired with the key, but Rivian hasn't confirmed it after a minute. If the vehicle shows the key **{key}** as ready, check again or choose **Done**. If Set up is still showing in the vehicle, pair again.",
+        "menu_options": {
+          "pair_check": "Check again",
+          "pair": "Pair again",
+          "pair_done": "Done"
         }
       }
     },
-    "error": {
-      "2fa_unverified": "Two-factor authentication must be confirmed before enabling vehicle control. Re-authenticate the integration, then try again.",
-      "phone_limit": "Insufficient phone slots available to enable vehicle control"
+    "progress": {
+      "pair": "Pairing Home Assistant with {vehicle}. Keep Set up open in the vehicle until it's done. To stop, close this dialog.\n\n{status}",
+      "enroll": "Adding a phone key named **{key}** to {vehicle}…"
+    },
+    "abort": {
+      "cannot_connect": "Couldn't reach Rivian. Try again later.",
+      "2fa_unverified": "Two-factor authentication must be confirmed before setting up a phone key. Re-authenticate the integration, then try again.",
+      "phone_limit": "{vehicle} has no free phone key slot. Remove a phone key in the vehicle or the Rivian app, then try again.",
+      "enroll_failed": "Couldn't add the phone key to {vehicle}. Check the logs, then try again.",
+      "remove_failed": "Couldn't remove the phone key from {vehicle}. Check the logs, then try again.",
+      "key_removed": "Removed Home Assistant's phone key (**{key}**) from {vehicle}. Its vehicle controls have been removed.",
+      "paired": "Paired Home Assistant with {vehicle}. Its vehicle controls are ready to use.",
+      "pair_later": "{vehicle} isn't paired yet. To pair it later, open the repair under **Settings > System > Repairs**, or choose **Pair {vehicle}** in these options."
     }
   },
   "selector": {
@@ -257,9 +335,6 @@
       },
       "drop_tailgate": {
         "name": "Drop tailgate"
-      },
-      "pair": {
-        "name": "Pair"
       },
       "precondition_cabin": {
         "name": "Precondition cabin"
@@ -1212,6 +1287,137 @@
             "title": "Log in to Rivian again",
             "description": "Rivian has been rate limiting live vehicle updates for over {issue_after} minutes, so your vehicle's sensors aren't updating. Logging in again starts a new session, which should clear it.\n\nSelect **Submit** to log in again. If it's still rate limited after {reauth_after} hours, you'll be asked to log in again anyway."
           }
+        }
+      }
+    },
+    "pair_vehicle": {
+      "title": "Pair Home Assistant with {vehicle}",
+      "fix_flow": {
+        "step": {
+          "pair_instructions": {
+            "title": "Pair with {vehicle}",
+            "description": "1. In {vehicle}, open **Settings** (⚙️) and go to **Drivers and keys**. A newly added key can take a few seconds to show up there.\n2. Select **Set up** next to **{key}**.\n3. Select **Submit** here.\n\nHome Assistant then looks for the vehicle for up to 30 seconds and pairs with it. A Bluetooth adapter or ESPHome Bluetooth proxy must be near the vehicle. Gen 2 R1s and R2s pair only through an ESPHome Bluetooth proxy.\n\nIf {vehicle} already shows **{key}** as ready, it's paired and Rivian just hasn't confirmed it yet. Home Assistant checks regularly and adds the vehicle controls once it's confirmed, so you can close this."
+          },
+          "pair_not_found": {
+            "title": "Vehicle not found",
+            "description": "Couldn't find {vehicle} in Set up for the key **{key}**. Set up times out in the vehicle, so make sure it's still showing. A Bluetooth adapter or ESPHome Bluetooth proxy must be near the vehicle. Gen 2 R1s and R2s pair only through an ESPHome Bluetooth proxy.",
+            "menu_options": {
+              "pair": "Try again",
+              "pair_later": "Pair later"
+            }
+          },
+          "pair_failed": {
+            "title": "Pairing failed",
+            "description": "Found {vehicle}, but pairing with it failed. Make sure the vehicle is still in Set up for the key **{key}**, then try again. If it keeps failing, make sure the Bluetooth proxy runs a current ESPHome version and is near the vehicle.",
+            "menu_options": {
+              "pair": "Try again",
+              "pair_later": "Pair later"
+            }
+          },
+          "pair_local_adapter": {
+            "title": "An ESPHome Bluetooth proxy is needed",
+            "description": "{vehicle} was found by a Bluetooth adapter on the Home Assistant machine, which can't pair with Gen 2 R1s and R2s. Set up an ESPHome Bluetooth proxy near the vehicle, then try again.",
+            "menu_options": {
+              "pair": "Try again",
+              "pair_later": "Pair later"
+            }
+          },
+          "pair_in_progress": {
+            "title": "Already pairing",
+            "description": "Home Assistant is already pairing with {vehicle} in another window. Wait for it to finish, then try again.",
+            "menu_options": {
+              "pair": "Try again",
+              "pair_later": "Pair later"
+            }
+          },
+          "pair_unconfirmed": {
+            "title": "Waiting for Rivian",
+            "description": "{vehicle} paired with the key, but Rivian hasn't confirmed it after a minute. If the vehicle shows the key **{key}** as ready, check again or choose **Done**. If Set up is still showing in the vehicle, pair again.",
+            "menu_options": {
+              "pair_check": "Check again",
+              "pair": "Pair again",
+              "pair_done": "Done"
+            }
+          }
+        },
+        "progress": {
+          "pair": "Pairing Home Assistant with {vehicle}. Keep Set up open in the vehicle until it's done. To stop, close this dialog.\n\n{status}"
+        },
+        "abort": {
+          "cannot_connect": "Couldn't reach Rivian. Try again later.",
+          "not_enrolled": "Home Assistant's phone key is no longer set up for this vehicle. Set it up again in the integration's options.",
+          "pair_later": "The vehicle wasn't paired. You can pair it later from this repair.",
+          "keep_waiting": "Home Assistant keeps checking with Rivian, every minute for 30 minutes after pairing and then every 15 minutes, and adds the vehicle controls once the key is confirmed."
+        }
+      }
+    },
+    "pair_vehicle_unconfirmed": {
+      "title": "Waiting for Rivian to confirm {vehicle}'s key",
+      "fix_flow": {
+        "step": {
+          "pair_instructions": {
+            "title": "Pair with {vehicle}",
+            "description": "1. In {vehicle}, open **Settings** (⚙️) and go to **Drivers and keys**. A newly added key can take a few seconds to show up there.\n2. Select **Set up** next to **{key}**.\n3. Select **Submit** here.\n\nHome Assistant then looks for the vehicle for up to 30 seconds and pairs with it. A Bluetooth adapter or ESPHome Bluetooth proxy must be near the vehicle. Gen 2 R1s and R2s pair only through an ESPHome Bluetooth proxy.\n\nIf {vehicle} already shows **{key}** as ready, it's paired and Rivian just hasn't confirmed it yet. Home Assistant checks regularly and adds the vehicle controls once it's confirmed, so you can close this."
+          },
+          "pair_not_found": {
+            "title": "Vehicle not found",
+            "description": "Couldn't find {vehicle} in Set up for the key **{key}**. Set up times out in the vehicle, so make sure it's still showing. A Bluetooth adapter or ESPHome Bluetooth proxy must be near the vehicle. Gen 2 R1s and R2s pair only through an ESPHome Bluetooth proxy.",
+            "menu_options": {
+              "pair": "Try again",
+              "pair_later": "Pair later"
+            }
+          },
+          "pair_failed": {
+            "title": "Pairing failed",
+            "description": "Found {vehicle}, but pairing with it failed. Make sure the vehicle is still in Set up for the key **{key}**, then try again. If it keeps failing, make sure the Bluetooth proxy runs a current ESPHome version and is near the vehicle.",
+            "menu_options": {
+              "pair": "Try again",
+              "pair_later": "Pair later"
+            }
+          },
+          "pair_local_adapter": {
+            "title": "An ESPHome Bluetooth proxy is needed",
+            "description": "{vehicle} was found by a Bluetooth adapter on the Home Assistant machine, which can't pair with Gen 2 R1s and R2s. Set up an ESPHome Bluetooth proxy near the vehicle, then try again.",
+            "menu_options": {
+              "pair": "Try again",
+              "pair_later": "Pair later"
+            }
+          },
+          "pair_in_progress": {
+            "title": "Already pairing",
+            "description": "Home Assistant is already pairing with {vehicle} in another window. Wait for it to finish, then try again.",
+            "menu_options": {
+              "pair": "Try again",
+              "pair_later": "Pair later"
+            }
+          },
+          "pair_unconfirmed": {
+            "title": "Waiting for Rivian",
+            "description": "{vehicle} paired with the key, but Rivian hasn't confirmed it after a minute. If the vehicle shows the key **{key}** as ready, check again or choose **Done**. If Set up is still showing in the vehicle, pair again.",
+            "menu_options": {
+              "pair_check": "Check again",
+              "pair": "Pair again",
+              "pair_done": "Done"
+            }
+          },
+          "pair_waiting": {
+            "title": "Waiting for Rivian",
+            "description": "{vehicle} paired with the key **{key}**, but Rivian hasn't confirmed it yet, which can take a few minutes. Home Assistant checks every minute for 30 minutes after pairing, then every 15 minutes, and adds the vehicle controls once it's confirmed.\n\nIf the vehicle still shows Set up for the key, pair again.",
+            "menu_options": {
+              "pair_check": "Check again",
+              "pair": "Pair again",
+              "pair_keep_waiting": "Keep waiting"
+            }
+          }
+        },
+        "progress": {
+          "pair": "Pairing Home Assistant with {vehicle}. Keep Set up open in the vehicle until it's done. To stop, close this dialog.\n\n{status}"
+        },
+        "abort": {
+          "cannot_connect": "Couldn't reach Rivian. Try again later.",
+          "not_enrolled": "Home Assistant's phone key is no longer set up for this vehicle. Set it up again in the integration's options.",
+          "pair_later": "The vehicle wasn't paired. You can pair it later from this repair.",
+          "keep_waiting": "Home Assistant keeps checking with Rivian, every minute for 30 minutes after pairing and then every 15 minutes, and adds the vehicle controls once the key is confirmed."
         }
       }
     }

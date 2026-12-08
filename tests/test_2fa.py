@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -12,7 +13,6 @@ from custom_components.rivian.const import (
     CONF_MFA_VERIFIED,
     CONF_OTP,
     CONF_VEHICLE_CONTROL,
-    DOMAIN,
 )
 from custom_components.rivian.helpers import has_verified_2fa
 from homeassistant.const import CONF_PASSWORD, CONF_USERNAME
@@ -20,10 +20,6 @@ from homeassistant.const import CONF_PASSWORD, CONF_USERNAME
 VEHICLE_ID = "01-123"
 DEVICE_ID = "device-1"
 PUBLIC_KEY = "existing-public-key"
-
-
-class FlowError(Exception):
-    """Stand-in for SchemaFlowError, which the HA mocks don't make an exception."""
 
 
 def _entry(
@@ -56,24 +52,51 @@ def _api() -> MagicMock:
     return api
 
 
-async def _submit_vehicle_control(
-    entry: MagicMock, user: MagicMock, api: MagicMock
-) -> dict[str, Any]:
-    """Run the options-flow validator with the vehicle selected for control."""
-    handler = MagicMock()
-    handler.parent_handler.hass = MagicMock()
-    handler.parent_handler.config_entry = entry
+async def _add_key(
+    entry: MagicMock,
+    user: MagicMock,
+    api: MagicMock,
+    enrolled: bool = False,
+) -> tuple[Any, dict[str, Any]]:
+    """Confirm adding a key to the vehicle, or pair the one it has."""
+    flow = config_flow.RivianOptionsFlow()
+    flow.hass = MagicMock()
+    flow.hass.config.location_name = "Home"
+    flow.config_entry = entry
+    flow._user = user
+    flow._vehicles = user.get_vehicles()
+    flow._keys = {VEHICLE_ID: False} if enrolled else {}
+    flow._async_load = AsyncMock(return_value=True)
+    flow._vehicle_id = VEHICLE_ID
+    flow.async_abort = MagicMock(
+        side_effect=lambda reason, **kwargs: {"type": "abort", "reason": reason}
+    )
+    flow.async_step_pair_instructions = AsyncMock(return_value={"type": "pair"})
+    flow.hass.async_create_task = asyncio.ensure_future
+    flow.async_show_progress = MagicMock(return_value={"type": "progress"})
+    flow.async_show_progress_done = MagicMock(
+        side_effect=lambda next_step_id: {"type": "done", "next": next_step_id}
+    )
     registry = MagicMock()
-    registry.async_get.return_value = MagicMock(identifiers={(DOMAIN, VEHICLE_ID)})
+    registry.async_get_device_by_identifier.return_value = MagicMock(id=DEVICE_ID)
     with (
         patch.object(config_flow, "get_rivian_api_from_entry", return_value=api),
-        patch.object(config_flow, "UserCoordinator", return_value=user),
         patch.object(config_flow.dr, "async_get", return_value=registry),
-        patch.object(config_flow, "SchemaFlowError", FlowError),
+        patch.object(config_flow, "get_pair_target", return_value=MagicMock()),
+        patch.object(
+            config_flow, "generate_key_pair", return_value=("new-public", "new-private")
+        ),
     ):
-        return await config_flow.validate_vehicle_control(
-            handler, {CONF_VEHICLE_CONTROL: [DEVICE_ID]}
-        )
+        if enrolled:
+            result = await getattr(flow, f"async_step_pair_key_{VEHICLE_ID}")()
+        else:
+            result = await flow.async_step_add_key_confirm()
+            if result["type"] == "progress":
+                # adding the key shows progress, then moves on
+                await flow._enroll_task
+                result = await flow.async_step_add_key_confirm()
+                result = await getattr(flow, f"async_step_{result['next']}")()
+    return flow, result
 
 
 def _login_client(otp_needed: bool) -> MagicMock:
@@ -174,9 +197,9 @@ async def test_new_enrollment_without_2fa_starts_reauth() -> None:
     """No OTP login and no SMS channel: block enrollment and ask to reauth."""
     entry, api = _entry(), _api()
 
-    with pytest.raises(FlowError, match="2fa_unverified"):
-        await _submit_vehicle_control(entry, _user([]), api)
+    _, result = await _add_key(entry, _user([]), api)
 
+    assert result == {"type": "abort", "reason": "2fa_unverified"}
     api.enroll_phone.assert_not_called()
     entry.async_start_reauth.assert_called_once()
 
@@ -185,30 +208,45 @@ async def test_new_enrollment_after_otp_login() -> None:
     """An authenticator/email OTP login allows enrollment with no SMS channel."""
     entry, api = _entry({CONF_MFA_VERIFIED: True}), _api()
 
-    result = await _submit_vehicle_control(entry, _user([]), api)
+    flow, result = await _add_key(entry, _user([]), api)
 
-    assert result[CONF_VEHICLE_CONTROL] == [DEVICE_ID]
+    assert result == {"type": "pair"}
     api.enroll_phone.assert_awaited_once()
     entry.async_start_reauth.assert_not_called()
+    # the new key is saved before pairing, so cancelling it doesn't lose it
+    options = flow.hass.config_entries.async_update_entry.call_args.kwargs["options"]
+    assert options[CONF_VEHICLE_CONTROL] == [DEVICE_ID]
+    assert options["private_key"] == "new-private"
 
 
 async def test_new_enrollment_with_sms_channel() -> None:
     """Entries from before mfa_verified still pass with an SMS channel."""
     entry, api = _entry(), _api()
 
-    result = await _submit_vehicle_control(entry, _user([{"type": "TEXT"}]), api)
+    _, result = await _add_key(entry, _user([{"type": "TEXT"}]), api)
 
-    assert result[CONF_VEHICLE_CONTROL] == [DEVICE_ID]
+    assert result == {"type": "pair"}
     api.enroll_phone.assert_awaited_once()
 
 
 async def test_already_enrolled_key_is_not_blocked() -> None:
-    """Re-saving options for an enrolled key needs no 2FA proof."""
+    """Pairing a key that's already enrolled needs no 2FA proof."""
     options = {"public_key": PUBLIC_KEY, "private_key": "existing-private-key"}
     entry, api = _entry(options=options), _api()
 
-    result = await _submit_vehicle_control(entry, _user([], enrolled=True), api)
+    _, result = await _add_key(entry, _user([], enrolled=True), api, enrolled=True)
 
-    assert result[CONF_VEHICLE_CONTROL] == [DEVICE_ID]
+    assert result == {"type": "pair"}
     api.enroll_phone.assert_not_called()
     entry.async_start_reauth.assert_not_called()
+
+
+async def test_phone_limit_shows_error() -> None:
+    """A vehicle with no free phone key slot shows an error, saving nothing."""
+    entry, api = _entry({CONF_MFA_VERIFIED: True}), _api()
+    api.enroll_phone = AsyncMock(side_effect=config_flow.RivianPhoneLimitReachedError())
+
+    flow, result = await _add_key(entry, _user([]), api)
+
+    assert result == {"type": "abort", "reason": "phone_limit"}
+    flow.hass.config_entries.async_update_entry.assert_not_called()

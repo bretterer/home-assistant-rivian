@@ -336,6 +336,14 @@ class DriverKeyCoordinator(RivianDataUpdateCoordinator[dict[str, Any]]):
         """Fetch the data."""
         return await self.api.get_drivers_and_keys(vehicle_id=self.vehicle_id)
 
+    @callback
+    def async_set_poll_interval(self, seconds: float | None) -> None:
+        """Poll every `seconds`, or at the usual interval with None."""
+        self.update_interval = timedelta(
+            seconds=seconds or self._update_interval_seconds
+        )
+        self._schedule_refresh()
+
     def get_device_details(self, identity_id: str) -> dict[str, Any] | None:
         """Get the details of a device."""
         if not self.data:

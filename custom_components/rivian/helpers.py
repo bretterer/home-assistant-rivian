@@ -19,7 +19,7 @@ from homeassistant.const import (
     UnitOfTemperature,
 )
 from homeassistant.core import HomeAssistant, callback
-from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers import device_registry as dr, entity_registry as er
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.entity import Entity
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
@@ -105,6 +105,57 @@ def async_remove_stale_entities(
         if entity_id := registry.async_get_entity_id(platform, DOMAIN, unique_id):
             _LOGGER.info("Removing %s, which is no longer provided", entity_id)
             registry.async_remove(entity_id)
+
+
+@callback
+def async_remove_unprovided_entities(
+    hass: HomeAssistant,
+    entry: ConfigEntry,
+    vehicle_id: str,
+    domains: Iterable[str],
+) -> None:
+    """Remove a vehicle's entities in `domains` that this load didn't create.
+
+    For the vehicle controls of a vehicle without Home Assistant's phone key,
+    which are only created while it has one. Run once the platforms are set
+    up; disabled entities, which are never created, are kept.
+    """
+    if not (
+        device := dr.async_get(hass).async_get_device_by_identifier(
+            (DOMAIN, vehicle_id), entry.entry_id
+        )
+    ):
+        return
+    registry = er.async_get(hass)
+    domains = set(domains)
+    for entity in er.async_entries_for_device(registry, device.id):
+        if (
+            entity.config_entry_id == entry.entry_id
+            and entity.domain in domains
+            and not entity.disabled_by
+            and (
+                (state := hass.states.get(entity.entity_id)) is None
+                or state.attributes.get("restored")
+            )
+        ):
+            _LOGGER.info(
+                "Removing %s, as the vehicle doesn't have Home Assistant's paired key",
+                entity.entity_id,
+            )
+            registry.async_remove(entity.entity_id)
+
+
+# Set on a vehicle at setup when Rivian shows its key as not yet paired
+KEY_UNPAIRED = "phone_key_unpaired"
+
+
+def has_vehicle_control(vehicle: dict[str, Any]) -> bool:
+    """Return whether the vehicle has Home Assistant's key, paired.
+
+    An enrolled key can't sign commands until the vehicle has paired with it,
+    so its controls wait until Rivian shows it as paired.
+    """
+    return bool(vehicle.get("phone_identity_id")) and not vehicle.get(KEY_UNPAIRED)
 
 
 def has_verified_2fa(entry: ConfigEntry, user_data: dict[str, Any]) -> bool:

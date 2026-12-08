@@ -66,7 +66,7 @@ The configuration flow is as follows:
 
 In addition to viewing vehicle data, it is also possible to issue certain vehicle commands remotely via Home Assistant as you would in the Rivian mobile app.
 
-**Note:** Pairing Gen2 R1T and R1S vehicles (2025 model year and later) and the R2 is in beta and hasn't been confirmed on a vehicle yet. They pair only through an [ESP32 Bluetooth proxy](https://esphome.io/projects/?type=bluetooth), not a Bluetooth adapter on the Home Assistant machine: Linux's Bluetooth system can't see their pairing service.
+**Note:** Pairing Gen 2 R1T and R1S vehicles (2025 model year and later) and the R2 is in beta. Owners have confirmed it works on both. They pair only through an [ESP32 Bluetooth proxy](https://esphome.io/projects/?type=bluetooth), not a Bluetooth adapter on the Home Assistant machine: Linux's Bluetooth system can't see their pairing service.
 
 To enable this feature, you need to have:
 
@@ -76,12 +76,15 @@ To enable this feature, you need to have:
 - Two-factor authentication (2FA) enabled on your Rivian account
 - An available slot for a phone key (currently limited to 4 per vehicle as of vehicle software 2023.26.00)
 
-To complete the pairing setup, configure the integration and select the vehicle(s) for which you want to enable vehicle controls in Home Assistant and then:
+To set up vehicle control, open the integration's **Configure** menu, choose **Set up a phone key** and pick the vehicle. Home Assistant adds a phone key to it, named after your Home Assistant location (typically "Home"), then walks you through pairing:
 
-1. From within your vehicle, navigate to "Drivers and Keys" under settings
-2. Select "Set Up" for the relevant phone key (this should be the name of your Home Assistant instance's home location, typically "Home")
-3. Click on the "Pair" button entity for the associated vehicle in Home Assistant
-   - Home Assistant will then attempt to connect to your vehicle and complete the pairing process. On Darwin (MacOS) based systems, a pop-up will appear which you will have to manually click to allow pairing. On Linux or Windows systems, this should happen automatically.
+1. In your vehicle, open **Settings** (⚙️) and go to **Drivers and keys**
+2. Select **Set up** next to Home Assistant's phone key
+3. Select **Submit** in Home Assistant, which then finds the vehicle and pairs with it
+   - To stop, close the dialog. If Set up timed out in the vehicle, select **Set up** again and choose **Try again**.
+   - On Darwin (macOS) based systems, a pop-up will appear which you will have to manually click to allow pairing. On Linux or Windows systems, this happens automatically.
+
+Set up one vehicle at a time. If you choose **Pair later**, or the key is set up but not paired, a repair under **Settings > System > Repairs** lets you pair it from there. To remove Home Assistant's phone key from a vehicle, choose **Remove a phone key** in the **Configure** menu.
 
 Note: If you are having issues with pairing your vehicle, we recommend investing in an ESP32 with Bluetooth proxy installed as it offers flexibility in placement and has been proven to work where other adapters have not.
 
@@ -89,177 +92,177 @@ Note: If you are having issues with pairing your vehicle, we recommend investing
 
 Entities are available for all models (R1T, R1S and R2) unless noted otherwise.
 
-| Name                                                | Domain         | Description                                                                                                                    |
-| --------------------------------------------------- | -------------- | ------------------------------------------------------------------------------------------------------------------------------ |
-| 12V battery health                                  | Sensor         |                                                                                                                                |
-| Active driver                                       | Sensor         | The name of the active driver.                                                                                                 |
-| Altitude                                            | Sensor         | Its `accuracy` attribute is the estimated error, when known                                                                    |
-| Amperage                                            | Sensor         | Wallbox current                                                                                                                |
-| Amperage maximum                                    | Sensor         | Wallbox maximum current                                                                                                        |
-| Battery capacity                                    | Sensor         |                                                                                                                                |
-| Battery state of charge                             | Sensor         |                                                                                                                                |
-| Battery state of charge limit                       | Sensor         |                                                                                                                                |
-| Battery thermal runaway propagation                 | Sensor         |                                                                                                                                |
-| Battery thermal status                              | Sensor         |                                                                                                                                |
-| Bearing                                             | Sensor         | Its `accuracy` attribute is the estimated error, when known                                                                    |
-| Bluetooth module failure status door front left\*   | Sensor         |                                                                                                                                |
-| Bluetooth module failure status door front right\*  | Sensor         |                                                                                                                                |
-| Bluetooth module failure status fascia front\*      | Sensor         |                                                                                                                                |
-| Bluetooth module failure status fascia rear\*       | Sensor         |                                                                                                                                |
+| Name                                                  | Domain         | Description                                                                                                                    |
+| ----------------------------------------------------- | -------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| 12V battery health                                    | Sensor         |                                                                                                                                |
+| Active driver                                         | Sensor         | The name of the active driver.                                                                                                 |
+| Altitude                                              | Sensor         | Its `accuracy` attribute is the estimated error, when known                                                                    |
+| Amperage                                              | Sensor         | Wallbox current                                                                                                                |
+| Amperage maximum                                      | Sensor         | Wallbox maximum current                                                                                                        |
+| Battery capacity                                      | Sensor         |                                                                                                                                |
+| Battery state of charge                               | Sensor         |                                                                                                                                |
+| Battery state of charge limit                         | Sensor         |                                                                                                                                |
+| Battery thermal runaway propagation                   | Sensor         |                                                                                                                                |
+| Battery thermal status                                | Sensor         |                                                                                                                                |
+| Bearing                                               | Sensor         | Its `accuracy` attribute is the estimated error, when known                                                                    |
+| Bluetooth module failure status door front left\*     | Sensor         |                                                                                                                                |
+| Bluetooth module failure status door front right\*    | Sensor         |                                                                                                                                |
+| Bluetooth module failure status fascia front\*        | Sensor         |                                                                                                                                |
+| Bluetooth module failure status fascia rear\*         | Sensor         |                                                                                                                                |
 | Bluetooth module failure status instrument controls\* | Sensor         |                                                                                                                                |
-| Bluetooth module failure status overhead console\*  | Sensor         |                                                                                                                                |
-| Brake fluid level                                   | Sensor         |                                                                                                                                |
-| Cabin auto ventilation\*                            | Binary sensor  | On/off status                                                                                                                  |
-| Cabin climate preconditioning                       | Binary sensor  | Running/not running status                                                                                                     |
-| Cabin climate preconditioning type                  | Sensor         |                                                                                                                                |
-| Cabin temperature                                   | Sensor         |                                                                                                                                |
-| Car wash mode                                       | Binary sensor  | On/off status                                                                                                                  |
-| Cellular carrier\*                                  | Sensor         |                                                                                                                                |
-| Cellular mode\*                                     | Sensor         |                                                                                                                                |
-| Cellular signal bars\*                              | Sensor         |                                                                                                                                |
-| Cellular signal strength\*                          | Sensor         |                                                                                                                                |
-| Charge port                                         | Binary sensor  | Open/closed status, R1T and R1S only                                                                                           |
-| Charge port door next action                        | Sensor         | R1T and R1S only                                                                                                               |
-| Charger connection                                  | Binary sensor  | Plugged in/unplugged status                                                                                                    |
-| Charger derate status                               | Sensor         |                                                                                                                                |
-| Charger state                                       | Sensor         | Detailed charging state: charging, scheduled, complete, waiting on charger, errors, etc.                                       |
-| Charging cost                                       | Sensor         | Cost of the current or last charging session                                                                                   |
-| Charging energy delivered                           | Sensor         | Energy delivered in the current or last charging session                                                                       |
-| Charging fault                                      | Sensor         | Why charging is disabled or reduced, if it is                                                                                  |
-| Charging range added                                | Sensor         | Range added in the current or last charging session                                                                            |
-| Charging rate                                       | Sensor         | Range added per hour while charging                                                                                            |
-| Charging schedule days                              | Sensor         |                                                                                                                                |
-| Charging speed                                      | Sensor         | Charging power                                                                                                                 |
-| Charging start time                                 | Sensor         | Start of the current or last charging session                                                                                  |
-| Charging status                                     | Binary sensor  | Charging/not charging status                                                                                                   |
-| Charging status                                     | Sensor         | Wallbox status: available, plugged in, charging, etc.                                                                          |
-| Charging time elapsed                               | Sensor         | Time spent actively charging in the current or last session                                                                    |
-| Charging time remaining                             | Sensor         |                                                                                                                                |
-| Charging time remaining validity\*                  | Sensor         | Whether the charging time remaining is valid, or the battery is discharging                                                    |
-| Closure state                                       | Binary sensor  | Open/closed status of all closures                                                                                             |
-| Cold range notification                             | Sensor         | Whether cold weather is reducing range                                                                                         |
-| Defrost/defog                                       | Binary sensor  | Running/not running status                                                                                                     |
-| Departure schedule _name_                           | Switch         | One per schedule, to enable or disable it, R1T and R1S only (see [Departure Schedules](#departure-schedules))                  |
-| Destination                                         | Sensor         | Final stop of the active navigation trip                                                                                       |
-| Destination ETA                                     | Sensor         | Estimated arrival at the destination                                                                                           |
-| Door front left                                     | Binary sensor  | Open/closed status                                                                                                             |
-| Door front left lock                                | Binary sensor  | Locked/unlocked status                                                                                                         |
-| Door front right                                    | Binary sensor  | Open/closed status                                                                                                             |
-| Door front right lock                               | Binary sensor  | Locked/unlocked status                                                                                                         |
-| Door rear left                                      | Binary sensor  | Open/closed status                                                                                                             |
-| Door rear left lock                                 | Binary sensor  | Locked/unlocked status                                                                                                         |
-| Door rear right                                     | Binary sensor  | Open/closed status                                                                                                             |
-| Door rear right lock                                | Binary sensor  | Locked/unlocked status                                                                                                         |
-| Door state                                          | Binary sensor  | Open/closed status of all doors                                                                                                |
-| Drive mode                                          | Sensor         |                                                                                                                                |
-| Driver temperature                                  | Sensor         |                                                                                                                                |
-| Drivers                                             | Sensor         | Number of drivers with access to the vehicle                                                                                   |
-| Estimated vehicle range                             | Sensor         |                                                                                                                                |
-| Front trunk                                         | Binary sensor  | Open/closed status                                                                                                             |
-| Front trunk lock                                    | Binary sensor  | Locked/unlocked status                                                                                                         |
-| Front trunk next action                             | Sensor         |                                                                                                                                |
-| Gear Guard                                          | Binary sensor  | Locked/unlocked status, R1T and R1S only                                                                                       |
-| Gear Guard alarm                                    | Binary sensor  | Tampered/clear status                                                                                                          |
-| Gear Guard streaming consent\*                      | Sensor         | Whether Gear Guard live streaming is consented to in the vehicle, or not set                                                   |
-| Gear Guard streaming daily limit\*                  | Sensor         | Whether the daily Gear Guard live streaming limit is reached                                                                   |
-| Gear Guard streaming limit reset\*                  | Sensor         | When the daily Gear Guard live streaming limit resets, while it's reached                                                      |
-| Gear Guard video mode                               | Sensor         |                                                                                                                                |
-| Gear Guard video status                             | Sensor         |                                                                                                                                |
-| Gear Guard video terms accepted\*                   | Sensor         |                                                                                                                                |
-| Gear selector                                       | Sensor         |                                                                                                                                |
-| Gear tunnel left                                    | Binary sensor  | Open/closed status, R1T only                                                                                                   |
-| Gear tunnel left lock                               | Binary sensor  | Locked/unlocked status, R1T only                                                                                               |
-| Gear tunnel left next action                        | Sensor         | R1T only                                                                                                                       |
-| Gear tunnel right                                   | Binary sensor  | Open/closed status, R1T only                                                                                                   |
-| Gear tunnel right lock                              | Binary sensor  | Locked/unlocked status, R1T only                                                                                               |
-| Gear tunnel right next action                       | Sensor         | R1T only                                                                                                                       |
-| Heated seat 3rd row left                            | Binary sensor  | Running/not running status, R1S only                                                                                           |
-| Heated seat 3rd row right                           | Binary sensor  | Running/not running status, R1S only                                                                                           |
-| Heated seat front left                              | Binary sensor  | Running/not running status                                                                                                     |
-| Heated seat front right                             | Binary sensor  | Running/not running status                                                                                                     |
-| Heated seat rear left                               | Binary sensor  | Running/not running status                                                                                                     |
-| Heated seat rear right                              | Binary sensor  | Running/not running status                                                                                                     |
-| Heated steering wheel                               | Binary sensor  | Running/not running status                                                                                                     |
-| In use state                                        | Binary sensor  | Moving/stopped status                                                                                                          |
-| Keys                                                | Sensor         | Number of phone keys across all drivers                                                                                        |
-| Liftgate                                            | Binary sensor  | Open/close status, R1S and R2 only                                                                                             |
-| Liftgate lock                                       | Binary sensor  | Locked/unlocked status, R1S and R2 only                                                                                        |
-| Liftgate next action                                | Sensor         | R1S and R2 only                                                                                                                |
-| Limited acceleration (cold)                         | Sensor         |                                                                                                                                |
-| Limited regenerative braking (cold)                 | Sensor         |                                                                                                                                |
-| Locked state                                        | Binary sensor  | Locked/unlocked status of all closures                                                                                         |
-| Next stop                                           | Sensor         | Next stop of the active navigation trip, including charging stops, past the one the vehicle is at (its `arrived_at` attribute) |
-| Next stop distance                                  | Sensor         | Distance left to the next stop                                                                                                 |
-| Next stop drive time                                | Sensor         | Driving time left to the next stop                                                                                             |
-| Next stop ETA                                       | Sensor         | Estimated arrival at the next stop                                                                                             |
-| No updates since                                    | Sensor         | When the vehicle last reported data; empty unless that was over 10 minutes ago                                                 |
-| Odometer                                            | Sensor         |                                                                                                                                |
-| Outside temperature                                 | Sensor         | Open-Meteo's current temperature at the vehicle's location; only with the *Outside temperature sensor* option on (see below)   |
-| Parked energy last 24 hours                         | Sensor         | Energy used while parked in the last 24 hours                                                                                  |
-| Parked energy last 8 hours\*                        | Sensor         | Energy used while parked in the last 8 hours                                                                                   |
-| Parked energy latest session                        | Sensor         | Energy used while parked in the current or last park session                                                                   |
-| Pet comfort                                         | Binary sensor  | Running/not running status                                                                                                     |
-| Pet comfort temperature status                      | Sensor         |                                                                                                                                |
-| Power                                               | Sensor         | Wallbox power                                                                                                                  |
-| Power maximum                                       | Sensor         | Wallbox maximum power                                                                                                          |
-| Power state                                         | Sensor         |                                                                                                                                |
-| Range threshold                                     | Sensor         |                                                                                                                                |
-| Rear hitch status                                   | Sensor         | Nothing, an accessory or a trailer on the hitch                                                                                |
-| Remote charging available                           | Sensor         |                                                                                                                                |
-| Saved location                                      | Sensor         | Home or work, as saved in the Rivian app, or elsewhere                                                                         |
-| Service mode                                        | Sensor         |                                                                                                                                |
-| Software                                            | Update         |                                                                                                                                |
-| Software OTA - Download progress                    | Sensor         |                                                                                                                                |
-| Software OTA - Install duration                     | Sensor         |                                                                                                                                |
-| Software OTA - Install ready                        | Sensor         |                                                                                                                                |
-| Software OTA - Install time                         | Sensor         |                                                                                                                                |
-| Software OTA - Install type                         | Sensor         | R1T and R1S only                                                                                                               |
-| Software OTA - Last install result                  | Sensor         |                                                                                                                                |
-| Software OTA - Status                               | Sensor         |                                                                                                                                |
-| Speed                                               | Sensor         | Its `accuracy` attribute is the estimated error, when known                                                                    |
-| Tailgate                                            | Binary sensor  | Open/close status, R1T only                                                                                                    |
-| Tailgate lock                                       | Binary sensor  | Locked/unlocked status, R1T and R1S only                                                                                       |
-| Tailgate next action                                | Sensor         | R1T only                                                                                                                       |
-| Tire pressure front left                            | Sensor         |                                                                                                                                |
-| Tire pressure front left status                     | Sensor         | OK/warning status                                                                                                              |
-| Tire pressure front left validity                   | Binary sensor  | OK/problem status                                                                                                              |
-| Tire pressure front right                           | Sensor         |                                                                                                                                |
-| Tire pressure front right status                    | Sensor         | OK/warning status                                                                                                              |
-| Tire pressure front right validity                  | Binary sensor  | OK/problem status                                                                                                              |
-| Tire pressure rear left                             | Sensor         |                                                                                                                                |
-| Tire pressure rear left status                      | Sensor         | OK/warning status                                                                                                              |
-| Tire pressure rear left validity                    | Binary sensor  | OK/problem status                                                                                                              |
-| Tire pressure rear right                            | Sensor         |                                                                                                                                |
-| Tire pressure rear right status                     | Sensor         | OK/warning status                                                                                                              |
-| Tire pressure rear right validity                   | Binary sensor  | OK/problem status                                                                                                              |
-| Tonneau                                             | Binary sensor  | Open/close status, R1T with a powered tonneau only                                                                             |
-| Tonneau lock                                        | Binary sensor  | Locked/unlocked status, R1T with a powered tonneau only                                                                        |
-| Trailer status                                      | Sensor         |                                                                                                                                |
-| _Vehicle name_                                      | Device tracker | Vehicle location, named after the vehicle itself, with the GPS accuracy when known                                             |
-| Vehicle updates                                     | Binary sensor  | OK/problem status: a problem when nothing has arrived from Rivian for 10 minutes                                               |
-| Vented seat front left                              | Binary sensor  | Running/not running status                                                                                                     |
-| Vented seat front right                             | Binary sensor  | Running/not running status                                                                                                     |
-| Voltage                                             | Sensor         | Wallbox voltage                                                                                                                |
-| Voltage maximum                                     | Sensor         | Wallbox maximum voltage                                                                                                        |
-| Wi-Fi connection status\*                           | Sensor         |                                                                                                                                |
-| Wi-Fi frequency\*                                   | Sensor         |                                                                                                                                |
-| Wi-Fi link speed\*                                  | Sensor         |                                                                                                                                |
-| Wi-Fi network\*                                     | Sensor         | Network name (SSID)                                                                                                            |
-| Wi-Fi security\*                                    | Sensor         |                                                                                                                                |
-| Wi-Fi signal bars\*                                 | Sensor         |                                                                                                                                |
-| Wi-Fi signal strength\*                             | Sensor         |                                                                                                                                |
-| Window calibration front left state                 | Sensor         |                                                                                                                                |
-| Window calibration front right state                | Sensor         |                                                                                                                                |
-| Window calibration liftgate state                   | Sensor         | R2 only                                                                                                                        |
-| Window calibration rear left state                  | Sensor         |                                                                                                                                |
-| Window calibration rear right state                 | Sensor         |                                                                                                                                |
-| Window front left                                   | Binary sensor  | Open/close status                                                                                                              |
-| Window front right                                  | Binary sensor  | Open/close status                                                                                                              |
-| Window liftgate                                     | Binary sensor  | Open/closed status, R2 only                                                                                                    |
-| Window rear left                                    | Binary sensor  | Open/close status                                                                                                              |
-| Window rear right                                   | Binary sensor  | Open/close status                                                                                                              |
-| Windows next action                                 | Sensor         |                                                                                                                                |
-| Wiper fluid level                                   | Binary sensor  | OK/problem status                                                                                                              |
+| Bluetooth module failure status overhead console\*    | Sensor         |                                                                                                                                |
+| Brake fluid level                                     | Sensor         |                                                                                                                                |
+| Cabin auto ventilation\*                              | Binary sensor  | On/off status                                                                                                                  |
+| Cabin climate preconditioning                         | Binary sensor  | Running/not running status                                                                                                     |
+| Cabin climate preconditioning type                    | Sensor         |                                                                                                                                |
+| Cabin temperature                                     | Sensor         |                                                                                                                                |
+| Car wash mode                                         | Binary sensor  | On/off status                                                                                                                  |
+| Cellular carrier\*                                    | Sensor         |                                                                                                                                |
+| Cellular mode\*                                       | Sensor         |                                                                                                                                |
+| Cellular signal bars\*                                | Sensor         |                                                                                                                                |
+| Cellular signal strength\*                            | Sensor         |                                                                                                                                |
+| Charge port                                           | Binary sensor  | Open/closed status, R1T and R1S only                                                                                           |
+| Charge port door next action                          | Sensor         | R1T and R1S only                                                                                                               |
+| Charger connection                                    | Binary sensor  | Plugged in/unplugged status                                                                                                    |
+| Charger derate status                                 | Sensor         |                                                                                                                                |
+| Charger state                                         | Sensor         | Detailed charging state: charging, scheduled, complete, waiting on charger, errors, etc.                                       |
+| Charging cost                                         | Sensor         | Cost of the current or last charging session                                                                                   |
+| Charging energy delivered                             | Sensor         | Energy delivered in the current or last charging session                                                                       |
+| Charging fault                                        | Sensor         | Why charging is disabled or reduced, if it is                                                                                  |
+| Charging range added                                  | Sensor         | Range added in the current or last charging session                                                                            |
+| Charging rate                                         | Sensor         | Range added per hour while charging                                                                                            |
+| Charging schedule days                                | Sensor         |                                                                                                                                |
+| Charging speed                                        | Sensor         | Charging power                                                                                                                 |
+| Charging start time                                   | Sensor         | Start of the current or last charging session                                                                                  |
+| Charging status                                       | Binary sensor  | Charging/not charging status                                                                                                   |
+| Charging status                                       | Sensor         | Wallbox status: available, plugged in, charging, etc.                                                                          |
+| Charging time elapsed                                 | Sensor         | Time spent actively charging in the current or last session                                                                    |
+| Charging time remaining                               | Sensor         |                                                                                                                                |
+| Charging time remaining validity\*                    | Sensor         | Whether the charging time remaining is valid, or the battery is discharging                                                    |
+| Closure state                                         | Binary sensor  | Open/closed status of all closures                                                                                             |
+| Cold range notification                               | Sensor         | Whether cold weather is reducing range                                                                                         |
+| Defrost/defog                                         | Binary sensor  | Running/not running status                                                                                                     |
+| Departure schedule _name_                             | Switch         | One per schedule, to enable or disable it, R1T and R1S only (see [Departure Schedules](#departure-schedules))                  |
+| Destination                                           | Sensor         | Final stop of the active navigation trip                                                                                       |
+| Destination ETA                                       | Sensor         | Estimated arrival at the destination                                                                                           |
+| Door front left                                       | Binary sensor  | Open/closed status                                                                                                             |
+| Door front left lock                                  | Binary sensor  | Locked/unlocked status                                                                                                         |
+| Door front right                                      | Binary sensor  | Open/closed status                                                                                                             |
+| Door front right lock                                 | Binary sensor  | Locked/unlocked status                                                                                                         |
+| Door rear left                                        | Binary sensor  | Open/closed status                                                                                                             |
+| Door rear left lock                                   | Binary sensor  | Locked/unlocked status                                                                                                         |
+| Door rear right                                       | Binary sensor  | Open/closed status                                                                                                             |
+| Door rear right lock                                  | Binary sensor  | Locked/unlocked status                                                                                                         |
+| Door state                                            | Binary sensor  | Open/closed status of all doors                                                                                                |
+| Drive mode                                            | Sensor         |                                                                                                                                |
+| Driver temperature                                    | Sensor         |                                                                                                                                |
+| Drivers                                               | Sensor         | Number of drivers with access to the vehicle                                                                                   |
+| Estimated vehicle range                               | Sensor         |                                                                                                                                |
+| Front trunk                                           | Binary sensor  | Open/closed status                                                                                                             |
+| Front trunk lock                                      | Binary sensor  | Locked/unlocked status                                                                                                         |
+| Front trunk next action                               | Sensor         |                                                                                                                                |
+| Gear Guard                                            | Binary sensor  | Locked/unlocked status, R1T and R1S only                                                                                       |
+| Gear Guard alarm                                      | Binary sensor  | Tampered/clear status                                                                                                          |
+| Gear Guard streaming consent\*                        | Sensor         | Whether Gear Guard live streaming is consented to in the vehicle, or not set                                                   |
+| Gear Guard streaming daily limit\*                    | Sensor         | Whether the daily Gear Guard live streaming limit is reached                                                                   |
+| Gear Guard streaming limit reset\*                    | Sensor         | When the daily Gear Guard live streaming limit resets, while it's reached                                                      |
+| Gear Guard video mode                                 | Sensor         |                                                                                                                                |
+| Gear Guard video status                               | Sensor         |                                                                                                                                |
+| Gear Guard video terms accepted\*                     | Sensor         |                                                                                                                                |
+| Gear selector                                         | Sensor         |                                                                                                                                |
+| Gear tunnel left                                      | Binary sensor  | Open/closed status, R1T only                                                                                                   |
+| Gear tunnel left lock                                 | Binary sensor  | Locked/unlocked status, R1T only                                                                                               |
+| Gear tunnel left next action                          | Sensor         | R1T only                                                                                                                       |
+| Gear tunnel right                                     | Binary sensor  | Open/closed status, R1T only                                                                                                   |
+| Gear tunnel right lock                                | Binary sensor  | Locked/unlocked status, R1T only                                                                                               |
+| Gear tunnel right next action                         | Sensor         | R1T only                                                                                                                       |
+| Heated seat 3rd row left                              | Binary sensor  | Running/not running status, R1S only                                                                                           |
+| Heated seat 3rd row right                             | Binary sensor  | Running/not running status, R1S only                                                                                           |
+| Heated seat front left                                | Binary sensor  | Running/not running status                                                                                                     |
+| Heated seat front right                               | Binary sensor  | Running/not running status                                                                                                     |
+| Heated seat rear left                                 | Binary sensor  | Running/not running status                                                                                                     |
+| Heated seat rear right                                | Binary sensor  | Running/not running status                                                                                                     |
+| Heated steering wheel                                 | Binary sensor  | Running/not running status                                                                                                     |
+| In use state                                          | Binary sensor  | Moving/stopped status                                                                                                          |
+| Keys                                                  | Sensor         | Number of phone keys across all drivers                                                                                        |
+| Liftgate                                              | Binary sensor  | Open/close status, R1S and R2 only                                                                                             |
+| Liftgate lock                                         | Binary sensor  | Locked/unlocked status, R1S and R2 only                                                                                        |
+| Liftgate next action                                  | Sensor         | R1S and R2 only                                                                                                                |
+| Limited acceleration (cold)                           | Sensor         |                                                                                                                                |
+| Limited regenerative braking (cold)                   | Sensor         |                                                                                                                                |
+| Locked state                                          | Binary sensor  | Locked/unlocked status of all closures                                                                                         |
+| Next stop                                             | Sensor         | Next stop of the active navigation trip, including charging stops, past the one the vehicle is at (its `arrived_at` attribute) |
+| Next stop distance                                    | Sensor         | Distance left to the next stop                                                                                                 |
+| Next stop drive time                                  | Sensor         | Driving time left to the next stop                                                                                             |
+| Next stop ETA                                         | Sensor         | Estimated arrival at the next stop                                                                                             |
+| No updates since                                      | Sensor         | When the vehicle last reported data; empty unless that was over 10 minutes ago                                                 |
+| Odometer                                              | Sensor         |                                                                                                                                |
+| Outside temperature                                   | Sensor         | Open-Meteo's current temperature at the vehicle's location; only with the _Outside temperature sensor_ option on (see below)   |
+| Parked energy last 24 hours                           | Sensor         | Energy used while parked in the last 24 hours                                                                                  |
+| Parked energy last 8 hours\*                          | Sensor         | Energy used while parked in the last 8 hours                                                                                   |
+| Parked energy latest session                          | Sensor         | Energy used while parked in the current or last park session                                                                   |
+| Pet comfort                                           | Binary sensor  | Running/not running status                                                                                                     |
+| Pet comfort temperature status                        | Sensor         |                                                                                                                                |
+| Power                                                 | Sensor         | Wallbox power                                                                                                                  |
+| Power maximum                                         | Sensor         | Wallbox maximum power                                                                                                          |
+| Power state                                           | Sensor         |                                                                                                                                |
+| Range threshold                                       | Sensor         |                                                                                                                                |
+| Rear hitch status                                     | Sensor         | Nothing, an accessory or a trailer on the hitch                                                                                |
+| Remote charging available                             | Sensor         |                                                                                                                                |
+| Saved location                                        | Sensor         | Home or work, as saved in the Rivian app, or elsewhere                                                                         |
+| Service mode                                          | Sensor         |                                                                                                                                |
+| Software                                              | Update         |                                                                                                                                |
+| Software OTA - Download progress                      | Sensor         |                                                                                                                                |
+| Software OTA - Install duration                       | Sensor         |                                                                                                                                |
+| Software OTA - Install ready                          | Sensor         |                                                                                                                                |
+| Software OTA - Install time                           | Sensor         |                                                                                                                                |
+| Software OTA - Install type                           | Sensor         | R1T and R1S only                                                                                                               |
+| Software OTA - Last install result                    | Sensor         |                                                                                                                                |
+| Software OTA - Status                                 | Sensor         |                                                                                                                                |
+| Speed                                                 | Sensor         | Its `accuracy` attribute is the estimated error, when known                                                                    |
+| Tailgate                                              | Binary sensor  | Open/close status, R1T only                                                                                                    |
+| Tailgate lock                                         | Binary sensor  | Locked/unlocked status, R1T and R1S only                                                                                       |
+| Tailgate next action                                  | Sensor         | R1T only                                                                                                                       |
+| Tire pressure front left                              | Sensor         |                                                                                                                                |
+| Tire pressure front left status                       | Sensor         | OK/warning status                                                                                                              |
+| Tire pressure front left validity                     | Binary sensor  | OK/problem status                                                                                                              |
+| Tire pressure front right                             | Sensor         |                                                                                                                                |
+| Tire pressure front right status                      | Sensor         | OK/warning status                                                                                                              |
+| Tire pressure front right validity                    | Binary sensor  | OK/problem status                                                                                                              |
+| Tire pressure rear left                               | Sensor         |                                                                                                                                |
+| Tire pressure rear left status                        | Sensor         | OK/warning status                                                                                                              |
+| Tire pressure rear left validity                      | Binary sensor  | OK/problem status                                                                                                              |
+| Tire pressure rear right                              | Sensor         |                                                                                                                                |
+| Tire pressure rear right status                       | Sensor         | OK/warning status                                                                                                              |
+| Tire pressure rear right validity                     | Binary sensor  | OK/problem status                                                                                                              |
+| Tonneau                                               | Binary sensor  | Open/close status, R1T with a powered tonneau only                                                                             |
+| Tonneau lock                                          | Binary sensor  | Locked/unlocked status, R1T with a powered tonneau only                                                                        |
+| Trailer status                                        | Sensor         |                                                                                                                                |
+| _Vehicle name_                                        | Device tracker | Vehicle location, named after the vehicle itself, with the GPS accuracy when known                                             |
+| Vehicle updates                                       | Binary sensor  | OK/problem status: a problem when nothing has arrived from Rivian for 10 minutes                                               |
+| Vented seat front left                                | Binary sensor  | Running/not running status                                                                                                     |
+| Vented seat front right                               | Binary sensor  | Running/not running status                                                                                                     |
+| Voltage                                               | Sensor         | Wallbox voltage                                                                                                                |
+| Voltage maximum                                       | Sensor         | Wallbox maximum voltage                                                                                                        |
+| Wi-Fi connection status\*                             | Sensor         |                                                                                                                                |
+| Wi-Fi frequency\*                                     | Sensor         |                                                                                                                                |
+| Wi-Fi link speed\*                                    | Sensor         |                                                                                                                                |
+| Wi-Fi network\*                                       | Sensor         | Network name (SSID)                                                                                                            |
+| Wi-Fi security\*                                      | Sensor         |                                                                                                                                |
+| Wi-Fi signal bars\*                                   | Sensor         |                                                                                                                                |
+| Wi-Fi signal strength\*                               | Sensor         |                                                                                                                                |
+| Window calibration front left state                   | Sensor         |                                                                                                                                |
+| Window calibration front right state                  | Sensor         |                                                                                                                                |
+| Window calibration liftgate state                     | Sensor         | R2 only                                                                                                                        |
+| Window calibration rear left state                    | Sensor         |                                                                                                                                |
+| Window calibration rear right state                   | Sensor         |                                                                                                                                |
+| Window front left                                     | Binary sensor  | Open/close status                                                                                                              |
+| Window front right                                    | Binary sensor  | Open/close status                                                                                                              |
+| Window liftgate                                       | Binary sensor  | Open/closed status, R2 only                                                                                                    |
+| Window rear left                                      | Binary sensor  | Open/close status                                                                                                              |
+| Window rear right                                     | Binary sensor  | Open/close status                                                                                                              |
+| Windows next action                                   | Sensor         |                                                                                                                                |
+| Wiper fluid level                                     | Binary sensor  | OK/problem status                                                                                                              |
 
 \* Disabled by default
 
@@ -310,11 +313,11 @@ Departure schedules precondition the cabin ahead of a departure time. They do no
 
 Each schedule gets its own Departure schedule _name_ switch to enable or disable it. Its attributes show the schedule's settings, including the `schedule_id` the update and delete actions take. The remaining settings, including the departure time and days, are changed with the update action (Home Assistant has no multi-day selector entity, and a per-schedule time entity crowds the controls card). Schedules are created, changed and removed with actions:
 
-| Action                             | Description                                                                |
-| ---------------------------------- | -------------------------------------------------------------------------- |
-| `rivian.create_departure_schedule` | Create a schedule                                                          |
-| `rivian.update_departure_schedule` | Change a schedule, fields that are left out keep their current value       |
-| `rivian.delete_departure_schedule` | Delete a schedule, which also stops preconditioning it has started         |
+| Action                             | Description                                                          |
+| ---------------------------------- | -------------------------------------------------------------------- |
+| `rivian.create_departure_schedule` | Create a schedule                                                    |
+| `rivian.update_departure_schedule` | Change a schedule, fields that are left out keep their current value |
+| `rivian.delete_departure_schedule` | Delete a schedule, which also stops preconditioning it has started   |
 
 ```yaml
 action: rivian.create_departure_schedule
@@ -355,15 +358,15 @@ The departure time is computed in Home Assistant's timezone and interpreted by R
 
 These actions need only the signed-in account, not a paired phone key.
 
-| Action                 | Description                                                                                          |
-| ---------------------- | ---------------------------------------------------------------------------------------------------- |
-| `rivian.send_location` | Send a `location` (`latitude`, `longitude`, by default Home Assistant's home) to a vehicle's navigation, which starts navigating there, or adds it as a stop if it's already navigating |
+| Action                 | Description                                                                                                                                                                                                                                  |
+| ---------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `rivian.send_location` | Send a `location` (`latitude`, `longitude`, by default Home Assistant's home) to a vehicle's navigation, which starts navigating there, or adds it as a stop if it's already navigating                                                      |
 | `rivian.send_trip`     | Send `stops` (each a `name`, by default "Stop 1" and so on, and a `location`, by default Home Assistant's home) to a vehicle's navigation, which plans the route and charging stops, ending any active trip first (optional `arrival_range`) |
-| `rivian.end_trip`      | End the trip a vehicle is navigating |
+| `rivian.end_trip`      | End the trip a vehicle is navigating                                                                                                                                                                                                         |
 
 ### Outside temperature
 
-The vehicle doesn't report an outside temperature, so with the **Outside temperature sensor (from Open-Meteo)** option on (**Settings** > **Devices & services** > Rivian (Unofficial) > **Configure**; off by default) each vehicle gets an *Outside temperature* sensor with the current temperature at its location from the public [Open-Meteo](https://open-meteo.com/) API. Only the location, rounded to about 1 km, is sent. It's looked up when the location is first known, every 15 minutes after that (a failed lookup is retried after 1, 2 and 5 minutes), and when the vehicle has moved more than about a kilometer, at most once every 5 minutes. The sensor is unavailable until the first lookup and when the lookups have failed for an hour. With the option off nothing is sent and the sensor isn't created.
+The vehicle doesn't report an outside temperature, so with the **Outside temperature sensor (from Open-Meteo)** option on (**Settings** > **Devices & services** > Rivian (Unofficial) > **Configure**; off by default) each vehicle gets an _Outside temperature_ sensor with the current temperature at its location from the public [Open-Meteo](https://open-meteo.com/) API. Only the location, rounded to about 1 km, is sent. It's looked up when the location is first known, every 15 minutes after that (a failed lookup is retried after 1, 2 and 5 minutes), and when the vehicle has moved more than about a kilometer, at most once every 5 minutes. The sensor is unavailable until the first lookup and when the lookups have failed for an hour. With the option off nothing is sent and the sensor isn't created.
 
 ## Trip Route Card
 

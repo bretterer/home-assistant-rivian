@@ -22,6 +22,7 @@ from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from .const import DOMAIN
 from .coordinator import RivianConfigEntry, VehicleCoordinator
 from .entity import RivianVehicleControlEntity
+from .helpers import has_vehicle_control
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -46,7 +47,7 @@ async def async_setup_entry(
     entities = [
         RivianClimateEntity(coordinators[vehicle_id], entry, CLIMATE, vehicle)
         for vehicle_id, vehicle in vehicles.items()
-        if vehicle.get("phone_identity_id")
+        if has_vehicle_control(vehicle)
     ]
     async_add_entities(entities)
 

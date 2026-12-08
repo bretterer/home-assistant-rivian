@@ -3,17 +3,19 @@
 from __future__ import annotations
 
 import asyncio
+from functools import partial
 import logging
-from typing import Any
+from typing import Any, Final
 
 from rivian import Rivian
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import Platform
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import ConfigEntryNotReady
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.device_registry import DeviceEntry
+from homeassistant.helpers.event import async_call_later
 from homeassistant.helpers.issue_registry import IssueSeverity, async_create_issue
 from homeassistant.helpers.typing import ConfigType
 
@@ -27,6 +29,7 @@ from .const import (
 )
 from .coordinator import (
     DEPARTURE_EMPTY_LIST_HOLD,
+    DriverKeyCoordinator,
     RivianConfigEntry,
     RivianData,
     UserCoordinator,
@@ -36,10 +39,19 @@ from .coordinator import (
 )
 from .frontend import async_register_cards
 from .helpers import (
+    KEY_UNPAIRED,
+    async_remove_unprovided_entities,
     departure_mutation_succeeded,
     departure_schedules_from_message,
     get_rivian_api_from_entry,
     has_departure_schedules,
+    has_vehicle_control,
+)
+from .pairing import (
+    UNCONFIRMED_POLL_INTERVAL,
+    async_forget_bond,
+    async_update_pair_issue,
+    bond_poll_remaining,
 )
 from .services import async_setup_services
 
@@ -61,6 +73,16 @@ PLATFORMS: list[Platform] = [
     Platform.UPDATE,
 ]
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
+# Platforms with vehicle controls, which need Home Assistant's phone key
+CONTROL_DOMAINS: Final = (
+    Platform.BUTTON,
+    Platform.CLIMATE,
+    Platform.COVER,
+    Platform.LOCK,
+    Platform.NUMBER,
+    Platform.SELECT,
+    Platform.SWITCH,
+)
 # How long to wait for a vehicle's departure schedules when removing the entry
 DEPARTURE_SCHEDULES_WAIT = 10
 
@@ -127,6 +149,47 @@ async def async_setup_entry(hass: HomeAssistant, entry: RivianConfigEntry) -> bo
     )
     await async_load_wallboxes(wallbox_coordinator)
 
+    # ask to pair with each vehicle that has Home Assistant's key but isn't paired
+    for vehicle_id, vehicle in vehicles.items():
+        drivers = vehicle_coordinators[vehicle_id].drivers_coordinator
+        identity_id = vehicle.get("phone_identity_id")
+        device = drivers.get_device_details(identity_id)
+        unpaired = bool(device and not device["isPaired"])
+        # no vehicle controls until the key is paired
+        vehicle[KEY_UNPAIRED] = unpaired
+        remaining = bond_poll_remaining(hass, vehicle_id) if unpaired else 0
+        async_update_pair_issue(
+            hass, entry, vehicle_id, vehicle["name"], unpaired, bool(remaining)
+        )
+        if not unpaired:
+            async_forget_bond(hass, vehicle_id)
+        elif remaining:
+            # Just bonded: Rivian can take minutes to show it, so check often
+            drivers.async_set_poll_interval(UNCONFIRMED_POLL_INTERVAL)
+            entry.async_on_unload(
+                async_call_later(
+                    hass,
+                    remaining,
+                    partial(
+                        _async_stop_unconfirmed_polling,
+                        hass,
+                        entry,
+                        drivers,
+                        vehicle["name"],
+                    ),
+                )
+            )
+        if unpaired:
+            # Rivian can confirm a pairing after the flow has ended, so reload
+            # once it does, for the vehicle controls
+            entry.async_on_unload(
+                drivers.async_add_listener(
+                    partial(
+                        _async_reload_when_paired, hass, entry, drivers, identity_id
+                    )
+                )
+            )
+
     entry.runtime_data = RivianData(
         api=client,
         vehicles=vehicles,
@@ -136,10 +199,45 @@ async def async_setup_entry(hass: HomeAssistant, entry: RivianConfigEntry) -> bo
     )
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    # remove the controls of vehicles without Home Assistant's paired key
+    for vehicle_id, vehicle in vehicles.items():
+        if not has_vehicle_control(vehicle):
+            async_remove_unprovided_entities(hass, entry, vehicle_id, CONTROL_DOMAINS)
 
     entry.async_on_unload(entry.add_update_listener(update_listener))
 
     return True
+
+
+@callback
+def _async_reload_when_paired(
+    hass: HomeAssistant,
+    entry: RivianConfigEntry,
+    drivers: DriverKeyCoordinator,
+    identity_id: str,
+) -> None:
+    """Reload the entry once Rivian shows its unpaired key as paired."""
+    if (device := drivers.get_device_details(identity_id)) and device["isPaired"]:
+        _LOGGER.debug("Rivian now shows the key as paired, reloading")
+        hass.config_entries.async_schedule_reload(entry.entry_id)
+
+
+@callback
+def _async_stop_unconfirmed_polling(
+    hass: HomeAssistant,
+    entry: RivianConfigEntry,
+    drivers: DriverKeyCoordinator,
+    vehicle_name: str,
+    _now: Any,
+) -> None:
+    """Go back to the usual polling once Rivian still hasn't shown the bond.
+
+    The repair issue goes back to asking to pair, as the bond may not have taken.
+    """
+    _LOGGER.debug("Rivian still doesn't show the key as paired, checking less often")
+    async_forget_bond(hass, drivers.vehicle_id)
+    drivers.async_set_poll_interval(None)
+    async_update_pair_issue(hass, entry, drivers.vehicle_id, vehicle_name, True)
 
 
 async def async_load_wallboxes(coordinator: WallboxCoordinator) -> None:
@@ -252,6 +350,8 @@ async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
                     )
                 )
             )
+        for vehicle_id in coordinator.get_vehicles():
+            async_update_pair_issue(hass, entry, vehicle_id, "", False)
         if (public_key := entry.options.get("public_key")) and (
             enrolled_data := coordinator.get_enrolled_phone_data(public_key)
         ):

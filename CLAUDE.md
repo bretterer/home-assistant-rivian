@@ -100,5 +100,5 @@ Each platform (sensor, binary_sensor, button, climate, cover, lock, number, sele
 
 ## Key Dependencies
 
-- `rivian-python-client[ble]==2.7.0b2` - Core API client (includes BLE support for pairing)
+- `rivian-python-client[ble]==2.7.0b3` - Core API client (includes BLE support for pairing)
 - `homeassistant>=2026.11.0` - Home Assistant core

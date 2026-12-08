@@ -31,7 +31,7 @@ from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from .const import DOMAIN, GEAR_GUARD_STREAM_FEATURES
 from .coordinator import RivianConfigEntry, VehicleCoordinator
 from .entity import RivianVehicleEntity
-from .helpers import async_remove_stale_entities
+from .helpers import async_remove_stale_entities, has_vehicle_control
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -55,10 +55,7 @@ CAMERA_FEATURES: Final[dict[str, str]] = {"interior": "INTERIOR_CAMERA"}
 def vehicle_cameras(vehicle: dict[str, Any]) -> list[str]:
     """Return the cameras a vehicle can stream."""
     features = set(vehicle.get("supported_features", []))
-    if (
-        not vehicle.get("phone_identity_id")
-        or not GEAR_GUARD_STREAM_FEATURES <= features
-    ):
+    if not has_vehicle_control(vehicle) or not GEAR_GUARD_STREAM_FEATURES <= features:
         return []
     return [
         camera
@@ -100,7 +97,7 @@ async def async_setup_entry(
             for vehicle in vehicles.values()
             # Keep them if the features didn't load, and while there's no phone key,
             # like the other entities that need one
-            if vehicle.get("supported_features") and vehicle.get("phone_identity_id")
+            if vehicle.get("supported_features") and has_vehicle_control(vehicle)
             for camera in CAMERAS
         ),
         (camera.unique_id for camera in cameras),
