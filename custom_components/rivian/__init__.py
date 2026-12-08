@@ -154,7 +154,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: RivianConfigEntry) -> bo
         drivers = vehicle_coordinators[vehicle_id].drivers_coordinator
         identity_id = vehicle.get("phone_identity_id")
         device = drivers.get_device_details(identity_id)
-        unpaired = bool(device and not device["isPaired"])
+        # an enrolled key Rivian doesn't list yet isn't paired either
+        unpaired = bool(identity_id) and not (device and device["isPaired"])
         # no vehicle controls until the key is paired
         vehicle[KEY_UNPAIRED] = unpaired
         remaining = bond_poll_remaining(hass, vehicle_id) if unpaired else 0

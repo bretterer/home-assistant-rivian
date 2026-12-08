@@ -78,7 +78,12 @@ async def _add_key(
         side_effect=lambda next_step_id: {"type": "done", "next": next_step_id}
     )
     registry = MagicMock()
-    registry.async_get_device_by_identifier.return_value = MagicMock(id=DEVICE_ID)
+    registry.async_get_or_create.return_value = MagicMock(id=DEVICE_ID)
+
+    def update_entry(entry: MagicMock, *, options: dict[str, Any]) -> None:
+        entry.options = options
+
+    flow.hass.config_entries.async_update_entry = MagicMock(side_effect=update_entry)
     with (
         patch.object(config_flow, "get_rivian_api_from_entry", return_value=api),
         patch.object(config_flow.dr, "async_get", return_value=registry),
@@ -246,7 +251,39 @@ async def test_phone_limit_shows_error() -> None:
     entry, api = _entry({CONF_MFA_VERIFIED: True}), _api()
     api.enroll_phone = AsyncMock(side_effect=config_flow.RivianPhoneLimitReachedError())
 
-    flow, result = await _add_key(entry, _user([]), api)
+    _, result = await _add_key(entry, _user([]), api)
 
     assert result == {"type": "abort", "reason": "phone_limit"}
-    flow.hass.config_entries.async_update_entry.assert_not_called()
+    # the new key pair is kept, but vehicle control isn't turned on
+    assert entry.options == {"public_key": "new-public", "private_key": "new-private"}
+
+
+async def test_new_key_saved_before_enrolling() -> None:
+    """The new key pair is saved before the request, which may enroll it."""
+    entry, api = _entry({CONF_MFA_VERIFIED: True}), _api()
+    saved: list[dict[str, Any]] = []
+    api.enroll_phone = AsyncMock(
+        side_effect=lambda **kwargs: saved.append(dict(entry.options)) or True
+    )
+
+    await _add_key(entry, _user([]), api)
+
+    assert saved == [{"public_key": "new-public", "private_key": "new-private"}]
+    assert api.enroll_phone.call_args.kwargs["public_key"] == "new-public"
+
+
+async def test_enrolling_keeps_options_changed_meanwhile() -> None:
+    """Settings saved by another flow while enrolling aren't written over."""
+    entry, api = _entry({CONF_MFA_VERIFIED: True}), _api()
+
+    async def enroll(**kwargs: Any) -> bool:
+        entry.options = {**entry.options, "zone": ["zone.home"]}
+        return True
+
+    api.enroll_phone = AsyncMock(side_effect=enroll)
+
+    await _add_key(entry, _user([]), api)
+
+    assert entry.options["zone"] == ["zone.home"]
+    assert entry.options[CONF_VEHICLE_CONTROL] == [DEVICE_ID]
+    assert entry.options["private_key"] == "new-private"

@@ -90,14 +90,14 @@ def is_phone_key_advertisement(
 
     Gen 1 R1s advertise the "Rivian Phone Key" name while in Set up. Gen 2 R1s
     and R2s advertise no name, only their vehicle service UUID (`service_uuid`),
-    and from several radios. Only the primary one bonds; the others reject
-    pairing, so an advertisement from one of them is skipped. One without the
-    radio's role is still taken.
+    and from several radios. Only the primary one bonds; the secondary ones
+    reject pairing, so an advertisement from one of them is skipped. One without
+    the radio's role is still taken.
     """
     if service_info.advertisement.local_name == rivian_ble.DEVICE_LOCAL_NAME:
         return True
     return service_uuid in service_info.service_uuids and (
-        (sensor := decode_sensor(service_info)) is None or sensor[0] == "primary"
+        (sensor := decode_sensor(service_info)) is None or sensor[0] != "secondary"
     )
 
 

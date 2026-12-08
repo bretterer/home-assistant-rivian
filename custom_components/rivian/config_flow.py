@@ -300,14 +300,23 @@ class RivianOptionsFlow(PairingFlowMixin, OptionsFlow):
     async def _async_enroll(self, vehicle_id: str) -> str | None:
         """Enroll Home Assistant's phone key to the vehicle; return any error.
 
-        Saves the key and the option at once, so cancelling the pairing that
-        follows doesn't lose the private key of an enrolled phone.
+        A new key pair is saved before it's sent, so a request that may have
+        enrolled it, or one cancelled by closing the dialog, doesn't lose the
+        private key of an enrolled phone. Vehicle control is saved once it's
+        enrolled, before pairing, so cancelling the pairing doesn't lose it.
         """
         assert self._user
         entry = self.config_entry
-        options = dict(entry.options)
-        if not options.get("private_key"):
-            options["public_key"], options["private_key"] = generate_key_pair()
+        if not entry.options.get("private_key"):
+            public_key, private_key = generate_key_pair()
+            self.hass.config_entries.async_update_entry(
+                entry,
+                options={
+                    **entry.options,
+                    "public_key": public_key,
+                    "private_key": private_key,
+                },
+            )
         vehicle = self._vehicles[vehicle_id]
         api = get_rivian_api_from_entry(self.hass, entry)
         try:
@@ -316,7 +325,7 @@ class RivianOptionsFlow(PairingFlowMixin, OptionsFlow):
                 vehicle_id=vehicle["id"],
                 device_type="HA",
                 device_name=self.hass.config.location_name,
-                public_key=options["public_key"],
+                public_key=entry.options["public_key"],
             ):
                 _LOGGER.warning("Unable to enable control for %s", vehicle["name"])
                 return "enroll_failed"
@@ -331,6 +340,8 @@ class RivianOptionsFlow(PairingFlowMixin, OptionsFlow):
             return "enroll_failed"
         finally:
             await api.close()
+        # the latest options, which another flow may have changed meanwhile
+        options = dict(entry.options)
         self._set_vehicle_control(options, vehicle_id, True)
         self.hass.config_entries.async_update_entry(entry, options=options)
         # the new key's identity
@@ -348,11 +359,12 @@ class RivianOptionsFlow(PairingFlowMixin, OptionsFlow):
             if (device := dr.async_get(self.hass).async_get(device_id))
             and (DOMAIN, vehicle_id) not in device.identifiers
         ]
-        if enabled and (
-            device := dr.async_get(self.hass).async_get_device_by_identifier(
-                (DOMAIN, vehicle_id), self.config_entry.entry_id
+        if enabled:
+            # the vehicle's device, created if the entry hasn't set it up yet
+            device = dr.async_get(self.hass).async_get_or_create(
+                config_entry_id=self.config_entry.entry_id,
+                identifiers={(DOMAIN, vehicle_id)},
             )
-        ):
             control.append(device.id)
         options[CONF_VEHICLE_CONTROL] = control
 

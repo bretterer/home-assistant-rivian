@@ -44,6 +44,7 @@ def _advertisement(
         (_advertisement(None, [SERVICE_UUID], bytes.fromhex("010204aabbcc")), False),
         (_advertisement(None, [SERVICE_UUID], bytes([0xC3])), True),
         (_advertisement(None, [SERVICE_UUID], bytes([0x92])), False),
+        (_advertisement(None, [SERVICE_UUID], bytes.fromhex("010003aabbcc")), True),
     ],
     ids=[
         "gen1-name",
@@ -55,6 +56,7 @@ def _advertisement(
         "secondary-radio",
         "compact-primary",
         "compact-secondary",
+        "no-role",
     ],
 )
 def test_is_phone_key_advertisement(
