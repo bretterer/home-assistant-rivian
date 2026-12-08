@@ -8,7 +8,7 @@ import logging
 import platform
 from typing import Final
 
-from bleak import BLEDevice
+from bleak import BleakClient, BLEDevice
 from home_assistant_bluetooth import BluetoothServiceInfoBleak
 from rivian import VehicleCommand
 import rivian.ble as rivian_ble
@@ -100,6 +100,29 @@ def is_local_bluez_device(device: BLEDevice) -> bool:
     carries only the proxy's source and the address type.
     """
     return isinstance(details := device.details, dict) and "props" in details
+
+
+# Older ESPHome versions never answer an unpair request
+PROXY_UNPAIR_TIMEOUT: Final = 5
+
+
+async def async_forget_proxy_bond(device: BLEDevice) -> None:
+    """Make the Bluetooth proxy that found the vehicle forget its bond with it.
+
+    A proxy keeps the bond from an earlier pairing. Once that key is removed from
+    the vehicle, the vehicle no longer has the bond, and pairing through the proxy
+    fails until the proxy forgets it too. The bond is removed while connected, as
+    the proxy may only match the vehicle's changing address to it then. Having no
+    bond to remove is fine.
+    """
+    try:
+        async with BleakClient(device, timeout=rivian_ble.CONNECT_TIMEOUT) as client:
+            async with asyncio.timeout(PROXY_UNPAIR_TIMEOUT):
+                await client.unpair()
+    except Exception as ex:  # noqa: BLE001
+        _LOGGER.debug("No earlier bond with %s removed: %r", device, ex)
+    else:
+        _LOGGER.debug("Removed an earlier bond with %s", device)
 
 
 # How long to look for a vehicle in Set Up, and how recent its advertisement must be.
@@ -300,7 +323,9 @@ class RivianPairPhoneButtonEntity(RivianVehicleControlEntity, ButtonEntity):
                 return None
 
         while search_result := await _find_phone_key():
-            if platform.system() == "Linux" and is_local_bluez_device(search_result[0]):
+            if not is_local_bluez_device(search_result[0]):
+                await async_forget_proxy_bond(search_result[0])
+            elif platform.system() == "Linux":
                 _LOGGER.debug("Making sure BT controller can be paired")
                 if not await rivian_ble.set_bluez_pairable(search_result[0]):
                     _LOGGER.warning(
