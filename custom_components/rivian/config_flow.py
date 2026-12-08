@@ -52,6 +52,7 @@ from .coordinator import UserCoordinator
 from .helpers import get_rivian_api_from_entry, has_verified_2fa
 from .pairing import (
     PairingFlowMixin,
+    PairingResult,
     async_is_key_paired,
     async_update_pair_issue,
     get_pair_target,
@@ -293,6 +294,16 @@ class RivianOptionsFlow(PairingFlowMixin, OptionsFlow):
                 reason="enroll_failed",
                 description_placeholders=self._placeholders(vehicle_id),
             )
+        # an enrolled key may have been left out of vehicle control, which setup
+        # needs to give the vehicle its controls
+        options = dict(self.config_entry.options)
+        self._set_vehicle_control(options, vehicle_id, True)
+        if set(options[CONF_VEHICLE_CONTROL]) != set(
+            self.config_entry.options.get(CONF_VEHICLE_CONTROL, [])
+        ):
+            self.hass.config_entries.async_update_entry(
+                self.config_entry, options=options
+            )
         self._pair_entry = self.config_entry
         self._pair_target = target
         return await self.async_step_pair_instructions()
@@ -421,6 +432,12 @@ class RivianOptionsFlow(PairingFlowMixin, OptionsFlow):
         )
 
     async def _async_pair_finished(self) -> FlowResult:
+        if self._pair_result is PairingResult.UNCONFIRMED:
+            # the controls come once Rivian confirms the key
+            return self.async_abort(
+                reason="keep_waiting",
+                description_placeholders=self._pair_placeholders(),
+            )
         # the key and options were saved when it was added
         return self.async_abort(
             reason="paired", description_placeholders=self._pair_placeholders()

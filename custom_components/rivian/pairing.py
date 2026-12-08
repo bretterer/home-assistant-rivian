@@ -417,7 +417,8 @@ async def async_is_key_paired(
     """Return whether Rivian shows the key as paired, or None if not enrolled."""
     api = get_rivian_api_from_entry(hass, entry)
     try:
-        drivers = DriverKeyCoordinator(hass, entry, api, vehicle_id)
+        # without the entry, which would keep each one until it unloads
+        drivers = DriverKeyCoordinator(hass, None, api, vehicle_id)  # type: ignore[arg-type]
         await drivers.async_refresh()
         if not (device := drivers.get_device_details(identity_id)):
             return None

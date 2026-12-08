@@ -13,6 +13,7 @@ from custom_components.rivian.const import (
     CONF_MFA_VERIFIED,
     CONF_OTP,
     CONF_VEHICLE_CONTROL,
+    DOMAIN,
 )
 from custom_components.rivian.helpers import has_verified_2fa
 from homeassistant.const import CONF_PASSWORD, CONF_USERNAME
@@ -78,7 +79,11 @@ async def _add_key(
         side_effect=lambda next_step_id: {"type": "done", "next": next_step_id}
     )
     registry = MagicMock()
-    registry.async_get_or_create.return_value = MagicMock(id=DEVICE_ID)
+    device = MagicMock(id=DEVICE_ID, identifiers={(DOMAIN, VEHICLE_ID)})
+    registry.async_get_or_create.return_value = device
+    registry.async_get.side_effect = lambda device_id: (
+        device if device_id == DEVICE_ID else None
+    )
 
     def update_entry(entry: MagicMock, *, options: dict[str, Any]) -> None:
         entry.options = options
@@ -244,6 +249,31 @@ async def test_already_enrolled_key_is_not_blocked() -> None:
     assert result == {"type": "pair"}
     api.enroll_phone.assert_not_called()
     entry.async_start_reauth.assert_not_called()
+
+
+async def test_pairing_enrolled_key_turns_on_vehicle_control() -> None:
+    """An enrolled key left out of vehicle control is put back when pairing."""
+    options = {"public_key": PUBLIC_KEY, "private_key": "existing-private-key"}
+    entry, api = _entry(options=options), _api()
+
+    await _add_key(entry, _user([], enrolled=True), api, enrolled=True)
+
+    assert entry.options[CONF_VEHICLE_CONTROL] == [DEVICE_ID]
+    assert entry.options["private_key"] == "existing-private-key"
+
+
+async def test_pairing_with_vehicle_control_saves_nothing() -> None:
+    """Pairing a key that's already in vehicle control doesn't save the options."""
+    options = {
+        "public_key": PUBLIC_KEY,
+        "private_key": "existing-private-key",
+        CONF_VEHICLE_CONTROL: [DEVICE_ID],
+    }
+    entry, api = _entry(options=options), _api()
+
+    flow, _ = await _add_key(entry, _user([], enrolled=True), api, enrolled=True)
+
+    flow.hass.config_entries.async_update_entry.assert_not_called()
 
 
 async def test_phone_limit_shows_error() -> None:

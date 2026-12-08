@@ -159,3 +159,21 @@ async def test_settings_unchanged_go_back() -> None:
 
     assert result["menu"]["settings"] == "Settings"
     flow.async_create_entry.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("result", "reason"),
+    [
+        (config_flow.PairingResult.PAIRED, "paired"),
+        (config_flow.PairingResult.UNCONFIRMED, "keep_waiting"),
+    ],
+)
+async def test_done_says_whether_controls_are_ready(result: Any, reason: str) -> None:
+    """Finishing before Rivian confirms the key doesn't say the controls are ready."""
+    flow = config_flow.RivianOptionsFlow()
+    flow.hass = MagicMock()
+    flow._pair_target = MagicMock()
+    flow._pair_result = result
+    flow.async_abort = lambda reason, **kwargs: {"type": "abort", "reason": reason}
+
+    assert (await flow._async_pair_finished())["reason"] == reason

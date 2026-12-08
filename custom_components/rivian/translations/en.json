@@ -114,7 +114,8 @@
       "remove_failed": "Couldn't remove the phone key from {vehicle}. Check the logs, then try again.",
       "key_removed": "Removed Home Assistant's phone key (**{key}**) from {vehicle}. Its vehicle controls have been removed.",
       "paired": "Paired Home Assistant with {vehicle}. Its vehicle controls are ready to use.",
-      "pair_later": "{vehicle} isn't paired yet. To pair it later, open the repair under **Settings > System > Repairs**, or choose **Pair {vehicle}** in these options."
+      "pair_later": "{vehicle} isn't paired yet. To pair it later, open the repair under **Settings > System > Repairs**, or choose **Pair {vehicle}** in these options.",
+      "keep_waiting": "Paired Home Assistant with {vehicle}, but Rivian hasn't confirmed the key yet. Home Assistant keeps checking with Rivian, every minute for 30 minutes after pairing and then every 15 minutes, and adds the vehicle controls once the key is confirmed."
     }
   },
   "selector": {

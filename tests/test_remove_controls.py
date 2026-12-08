@@ -8,9 +8,10 @@ from unittest.mock import MagicMock, patch
 from custom_components.rivian import helpers
 
 
-def _entity(entity_id: str, disabled: bool = False) -> SimpleNamespace:
+def _entity(entity_id: str, key: str, disabled: bool = False) -> SimpleNamespace:
     return SimpleNamespace(
         entity_id=entity_id,
+        unique_id=f"VIN-{key}",
         domain=entity_id.split(".")[0],
         config_entry_id="entry",
         disabled_by="user" if disabled else None,
@@ -18,16 +19,18 @@ def _entity(entity_id: str, disabled: bool = False) -> SimpleNamespace:
 
 
 def test_removes_controls_not_created() -> None:
-    """Controls not created this load go; created and disabled ones stay."""
+    """Controls not created this load go; created, disabled and other ones stay."""
     entities = [
-        _entity("lock.truck_doors"),  # not created: no key
-        _entity("button.truck_precondition_cabin"),  # created without a key
-        _entity("switch.truck_heated_wheel", disabled=True),
-        _entity("sensor.truck_battery"),  # not a control
-        _entity("cover.truck_frunk"),  # left over as restored
+        _entity("lock.truck_doors", "closures"),  # not created: no key
+        _entity("button.truck_wake", "wake"),  # created, so it has a state
+        _entity("switch.truck_heated_wheel", "steering_wheel_heat", disabled=True),
+        _entity("sensor.truck_battery", "battery"),  # not a control
+        _entity("cover.truck_frunk", "front_trunk"),  # left over as restored
+        # not a control, and only added once its schedule arrives
+        _entity("switch.truck_departure", "departure_schedule_1"),
     ]
     states = {
-        "button.truck_precondition_cabin": SimpleNamespace(attributes={}),
+        "button.truck_wake": SimpleNamespace(attributes={}),
         "cover.truck_frunk": SimpleNamespace(attributes={"restored": True}),
     }
     hass = MagicMock()
@@ -50,7 +53,13 @@ def test_removes_controls_not_created() -> None:
             hass,
             SimpleNamespace(entry_id="entry"),
             "truck",
-            ("button", "cover", "lock", "switch"),
+            "VIN",
+            {
+                "button": {"wake"},
+                "cover": {"front_trunk"},
+                "lock": {"closures"},
+                "switch": {"steering_wheel_heat"},
+            },
         )
 
     assert [call.args[0] for call in registry.async_remove.call_args_list] == [

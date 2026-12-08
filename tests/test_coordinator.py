@@ -640,3 +640,30 @@ async def test_r2_departure_actions_say_its_unsupported(
     assert err.value.translation_key == "departure_schedules_unsupported"
     assert err.value.translation_placeholders == {"model": "R2"}
     coordinator.api.create_departure_schedule.assert_not_called()
+
+
+def test_fast_key_polling_backs_off_on_errors() -> None:
+    """Errors back off from the per-minute key polling, and success returns to it."""
+    from datetime import timedelta
+
+    drivers = object.__new__(coordinator_module.DriverKeyCoordinator)
+    drivers.update_interval = timedelta(minutes=15)
+    drivers._schedule_refresh = MagicMock()
+    drivers.async_request_refresh = MagicMock()
+    drivers.config_entry = MagicMock()
+    drivers.hass = MagicMock()
+    drivers.data = {"getVehicle": {}}
+
+    drivers.async_set_poll_interval(60)
+    assert drivers.update_interval == timedelta(seconds=60)
+
+    drivers._error_count = 2
+    drivers._set_update_interval()
+    assert drivers.update_interval == timedelta(seconds=240)
+
+    drivers._error_count = 0
+    drivers._set_update_interval()
+    assert drivers.update_interval == timedelta(seconds=60)
+
+    drivers.async_set_poll_interval(None)
+    assert drivers.update_interval == timedelta(minutes=15)

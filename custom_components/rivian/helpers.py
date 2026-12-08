@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Collection, Iterable
+from collections.abc import Callable, Collection, Iterable, Mapping
 from copy import deepcopy
 import logging
 from typing import Any
@@ -112,13 +112,16 @@ def async_remove_unprovided_entities(
     hass: HomeAssistant,
     entry: ConfigEntry,
     vehicle_id: str,
-    domains: Iterable[str],
+    vin: str,
+    keys: Mapping[str, Iterable[str]],
 ) -> None:
-    """Remove a vehicle's entities in `domains` that this load didn't create.
+    """Remove a vehicle's entities that this load didn't create.
 
     For the vehicle controls of a vehicle without Home Assistant's phone key,
-    which are only created while it has one. Run once the platforms are set
-    up; disabled entities, which are never created, are kept.
+    which are only created while it has one: `keys` gives each domain's
+    description keys. Other entities, such as departure schedule switches that
+    are only added once their schedules arrive, are left alone. Run once the
+    platforms are set up; disabled entities, which are never created, are kept.
     """
     if not (
         device := dr.async_get(hass).async_get_device_by_identifier(
@@ -127,11 +130,13 @@ def async_remove_unprovided_entities(
     ):
         return
     registry = er.async_get(hass)
-    domains = set(domains)
+    unique_ids = {
+        (domain, f"{vin}-{key}") for domain, keys_ in keys.items() for key in keys_
+    }
     for entity in er.async_entries_for_device(registry, device.id):
         if (
             entity.config_entry_id == entry.entry_id
-            and entity.domain in domains
+            and (entity.domain, entity.unique_id) in unique_ids
             and not entity.disabled_by
             and (
                 (state := hass.states.get(entity.entity_id)) is None

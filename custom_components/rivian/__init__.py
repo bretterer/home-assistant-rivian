@@ -19,6 +19,8 @@ from homeassistant.helpers.event import async_call_later
 from homeassistant.helpers.issue_registry import IssueSeverity, async_create_issue
 from homeassistant.helpers.typing import ConfigType
 
+from .button import BUTTONS
+from .climate import CLIMATE
 from .const import (
     CONF_VEHICLE_CONTROL,
     DOMAIN,
@@ -37,6 +39,7 @@ from .coordinator import (
     WallboxCoordinator,
     is_precondition_schedule,
 )
+from .cover import COVERS
 from .frontend import async_register_cards
 from .helpers import (
     KEY_UNPAIRED,
@@ -47,13 +50,17 @@ from .helpers import (
     has_departure_schedules,
     has_vehicle_control,
 )
+from .lock import LOCKS
+from .number import NUMBERS
 from .pairing import (
     UNCONFIRMED_POLL_INTERVAL,
     async_forget_bond,
     async_update_pair_issue,
     bond_poll_remaining,
 )
+from .select import SELECTS
 from .services import async_setup_services
+from .switch import SWITCHES
 
 _LOGGER = logging.getLogger(__name__)
 PLATFORMS: list[Platform] = [
@@ -73,16 +80,17 @@ PLATFORMS: list[Platform] = [
     Platform.UPDATE,
 ]
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
-# Platforms with vehicle controls, which need Home Assistant's phone key
-CONTROL_DOMAINS: Final = (
-    Platform.BUTTON,
-    Platform.CLIMATE,
-    Platform.COVER,
-    Platform.LOCK,
-    Platform.NUMBER,
-    Platform.SELECT,
-    Platform.SWITCH,
-)
+# The description keys of the vehicle controls, which need Home Assistant's
+# paired phone key, by platform
+CONTROL_KEYS: Final[dict[str, set[str]]] = {
+    Platform.BUTTON: {d.key for descriptions in BUTTONS.values() for d in descriptions},
+    Platform.CLIMATE: {CLIMATE.key},
+    Platform.COVER: {d.key for descriptions in COVERS.values() for d in descriptions},
+    Platform.LOCK: {d.key for d in LOCKS},
+    Platform.NUMBER: {d.key for d in NUMBERS},
+    Platform.SELECT: {d.key for descriptions in SELECTS.values() for d in descriptions},
+    Platform.SWITCH: {d.key for d in SWITCHES},
+}
 # How long to wait for a vehicle's departure schedules when removing the entry
 DEPARTURE_SCHEDULES_WAIT = 10
 
@@ -203,7 +211,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: RivianConfigEntry) -> bo
     # remove the controls of vehicles without Home Assistant's paired key
     for vehicle_id, vehicle in vehicles.items():
         if not has_vehicle_control(vehicle):
-            async_remove_unprovided_entities(hass, entry, vehicle_id, CONTROL_DOMAINS)
+            async_remove_unprovided_entities(
+                hass, entry, vehicle_id, vehicle["vin"], CONTROL_KEYS
+            )
 
     entry.async_on_unload(entry.add_update_listener(update_listener))
 
