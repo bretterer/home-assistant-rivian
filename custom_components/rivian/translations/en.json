@@ -70,7 +70,7 @@
       },
       "pair_failed": {
         "title": "Pairing failed",
-        "description": "Found {vehicle}, but pairing with it failed. Make sure the vehicle is still in Set up for the key **{key}**, then try again. If it keeps failing, make sure the Bluetooth proxy runs a current ESPHome version and is near the vehicle.",
+        "description": "Found {vehicle}, but pairing with it failed. Make sure the vehicle is still in Set up for the key **{key}**, then try again. If it keeps failing, make sure the Bluetooth proxy runs a current ESPHome version and is near the vehicle. If the vehicle was paired through this proxy before, the old pairing kept on the proxy may stop it from connecting, and a factory reset of the proxy may help.",
         "menu_options": {
           "pair": "Try again",
           "pair_later": "Pair later"
@@ -1309,7 +1309,7 @@
           },
           "pair_failed": {
             "title": "Pairing failed",
-            "description": "Found {vehicle}, but pairing with it failed. Make sure the vehicle is still in Set up for the key **{key}**, then try again. If it keeps failing, make sure the Bluetooth proxy runs a current ESPHome version and is near the vehicle.",
+            "description": "Found {vehicle}, but pairing with it failed. Make sure the vehicle is still in Set up for the key **{key}**, then try again. If it keeps failing, make sure the Bluetooth proxy runs a current ESPHome version and is near the vehicle. If the vehicle was paired through this proxy before, the old pairing kept on the proxy may stop it from connecting, and a factory reset of the proxy may help.",
             "menu_options": {
               "pair": "Try again",
               "pair_later": "Pair later"
@@ -1370,7 +1370,7 @@
           },
           "pair_failed": {
             "title": "Pairing failed",
-            "description": "Found {vehicle}, but pairing with it failed. Make sure the vehicle is still in Set up for the key **{key}**, then try again. If it keeps failing, make sure the Bluetooth proxy runs a current ESPHome version and is near the vehicle.",
+            "description": "Found {vehicle}, but pairing with it failed. Make sure the vehicle is still in Set up for the key **{key}**, then try again. If it keeps failing, make sure the Bluetooth proxy runs a current ESPHome version and is near the vehicle. If the vehicle was paired through this proxy before, the old pairing kept on the proxy may stop it from connecting, and a factory reset of the proxy may help.",
             "menu_options": {
               "pair": "Try again",
               "pair_later": "Pair later"

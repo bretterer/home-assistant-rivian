@@ -88,6 +88,8 @@ Set up one vehicle at a time. If you choose **Pair later**, or the key is set up
 
 Note: If you are having issues with pairing your vehicle, we recommend investing in an ESP32 with Bluetooth proxy installed as it offers flexibility in placement and has been proven to work where other adapters have not.
 
+Re-pairing a vehicle through the same ESPHome Bluetooth proxy: the proxy keeps the pairing from the earlier time, which the vehicle may no longer accept once the old key is removed from it. Home Assistant tries to clear that old pairing first, which needs the proxy to connect to the vehicle. In some setups the old pairing may stop it from connecting. If pairing keeps failing after the vehicle was paired through the proxy before, a factory reset of the proxy may help (some have a **Factory reset** button on their device page; on a Wi-Fi proxy, you may need to set up Wi-Fi again afterwards).
+
 ## Available Sensors
 
 Entities are available for all models (R1T, R1S and R2) unless noted otherwise.
