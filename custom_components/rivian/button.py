@@ -106,6 +106,9 @@ def is_local_bluez_device(device: BLEDevice) -> bool:
 
 # Older ESPHome versions never answer an unpair request
 PROXY_UNPAIR_TIMEOUT: Final = 5
+# Each connect attempt can wait 20 seconds for the vehicle, and pairing reports a
+# vehicle it can't reach anyway, so the bond removal tries only once
+PROXY_UNPAIR_CONNECT_ATTEMPTS: Final = 1
 
 
 async def async_forget_proxy_bond(device: BLEDevice) -> None:
@@ -120,7 +123,10 @@ async def async_forget_proxy_bond(device: BLEDevice) -> None:
     client: BleakClient | None = None
     try:
         client = await establish_connection(
-            BleakClient, device, device.name or device.address
+            BleakClient,
+            device,
+            device.name or device.address,
+            max_attempts=PROXY_UNPAIR_CONNECT_ATTEMPTS,
         )
         async with asyncio.timeout(PROXY_UNPAIR_TIMEOUT):
             await client.unpair()
@@ -377,8 +383,9 @@ class RivianPairPhoneButtonEntity(RivianVehicleControlEntity, ButtonEntity):
                 else:
                     _LOGGER.warning(
                         "Couldn't pair with the vehicle through the Bluetooth proxy. "
-                        "Make sure the proxy runs a current ESPHome version and is "
-                        "near the vehicle, then try again"
+                        "Make sure the vehicle is still in Set Up for this key and "
+                        "press Pair again. If it keeps failing, make sure the proxy "
+                        "runs a current ESPHome version and is near the vehicle"
                     )
                 break
 

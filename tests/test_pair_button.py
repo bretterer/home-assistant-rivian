@@ -196,6 +196,7 @@ async def test_forget_proxy_bond(
     monkeypatch.setattr(button, "PROXY_UNPAIR_TIMEOUT", 0.01)
     await async_forget_proxy_bond(SimpleNamespace(name=None, address="proxy"))
     assert connect.call_args.args[0] is button.BleakClient
+    assert connect.call_args.kwargs["max_attempts"] == 1
     assert client.unpaired is unpaired
     assert client.disconnected == 1
 
