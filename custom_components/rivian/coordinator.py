@@ -194,13 +194,8 @@ class RivianDataUpdateCoordinator(DataUpdateCoordinator[T], ABC, Generic[T]):
             else self._update_interval_seconds
         )
         if current != seconds:
-            refresh = self.update_interval and current > seconds
             self.update_interval = timedelta(seconds=seconds)
-            if refresh and self.data:
-                task = self.async_request_refresh()
-                self.config_entry.async_create_task(self.hass, task)
-            else:
-                self._schedule_refresh()
+            self._schedule_refresh()
             _LOGGER.info("Polling set to %s seconds", seconds)
 
     async def _async_update_data(self) -> T:

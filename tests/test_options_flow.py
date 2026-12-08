@@ -118,12 +118,17 @@ async def test_settings_keep_the_keys() -> None:
     }
 
 
+@pytest.mark.parametrize("changed", [True, False])
 @pytest.mark.parametrize("removed", [True, False])
-async def test_remove_key(removed: bool) -> None:
-    """Removing a key disenrolls it and drops the vehicle's device."""
+async def test_remove_key(removed: bool, changed: bool) -> None:
+    """Removing a key disenrolls it and drops the vehicle's device.
+
+    The entry reloads to drop the controls, even when the options are unchanged.
+    """
     flow = _flow(
         {CONF_VEHICLE_CONTROL: ["truck-device", "suv-device"]}, {"truck": True}
     )
+    flow.hass.config_entries.async_update_entry.return_value = changed
     api = MagicMock(disenroll_phone=AsyncMock(return_value=removed), close=AsyncMock())
     registry = MagicMock()
     registry.async_get.side_effect = lambda device_id: MagicMock(
@@ -146,6 +151,7 @@ async def test_remove_key(removed: bool) -> None:
         ]
         assert options[CONF_VEHICLE_CONTROL] == ["suv-device"]
         update_issue.assert_called_once()
+        assert flow.hass.config_entries.async_schedule_reload.called is not changed
     else:
         assert result == {"type": "abort", "reason": "remove_failed"}
 

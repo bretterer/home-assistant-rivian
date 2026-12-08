@@ -314,8 +314,10 @@ async def _async_pair_vehicle(
         log_matching_advertisements(hass, service_uuid)
         device = service_info.device
         # a Gen 2 R1 or R2, matched by its service UUID; any other match is a
-        # Gen 1 R1 in Set up, which may be another vehicle
+        # Gen 1 R1 in Set up, which may be another vehicle. A Gen 1 R1 in Set
+        # up also advertises the service UUID, along with its name.
         this_vehicle = service_uuid in service_info.service_uuids
+        gen1 = service_info.advertisement.local_name == rivian_ble.DEVICE_LOCAL_NAME
         if not is_local_bluez_device(device):
             on_status(
                 f"Found the vehicle (signal {service_info.rssi} dBm). Clearing an "
@@ -342,7 +344,7 @@ async def _async_pair_vehicle(
         if this_vehicle:
             return (
                 PairingResult.LOCAL_ADAPTER
-                if is_local_bluez_device(device)
+                if is_local_bluez_device(device) and not gen1
                 else PairingResult.FAILED
             )
         result = PairingResult.FAILED

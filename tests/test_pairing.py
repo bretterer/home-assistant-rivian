@@ -262,13 +262,19 @@ async def test_forget_proxy_bond_no_connection(
 VAS_ID = "vas"
 
 
-def _vehicle_advertisement(address: str, local: bool = False) -> SimpleNamespace:
-    """A Gen 2 vehicle's advertisement, found by a local adapter or a proxy."""
+def _vehicle_advertisement(
+    address: str, local: bool = False, name: str | None = None
+) -> SimpleNamespace:
+    """A vehicle's advertisement, found by a local adapter or a proxy.
+
+    A Gen 2 R1 or R2 has no name; a Gen 1 R1 in Set up has its name too.
+    """
     details = {"props": {}} if local else {"source": "proxy"}
     return SimpleNamespace(
         address=address,
         rssi=-70,
-        device=SimpleNamespace(address=address, name=None, details=details),
+        device=SimpleNamespace(address=address, name=name, details=details),
+        advertisement=SimpleNamespace(local_name=name),
         service_uuids=[SERVICE_UUID],
     )
 
@@ -348,6 +354,18 @@ async def test_pair_vehicle_result(
     assert bool(pairing.bond_poll_remaining(hass, "vehicle")) is (
         expected is pairing.PairingResult.PAIRED
     )
+
+
+async def test_gen1_failing_through_local_adapter(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A Gen 1 R1, which a local adapter can pair with, isn't told to use a proxy."""
+    _pairing_env(
+        monkeypatch,
+        [_vehicle_advertisement("AA:local", local=True, name="Rivian Phone Key")],
+        lambda *args, **kwargs: False,
+    )
+    assert await _pair() is pairing.PairingResult.FAILED
 
 
 def test_bond_poll_window(monkeypatch: pytest.MonkeyPatch) -> None:

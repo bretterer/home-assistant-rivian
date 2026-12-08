@@ -664,6 +664,8 @@ def test_fast_key_polling_backs_off_on_errors() -> None:
     drivers._error_count = 0
     drivers._set_update_interval()
     assert drivers.update_interval == timedelta(seconds=60)
+    # the successful fetch that ended the errors isn't followed by another
+    drivers.async_request_refresh.assert_not_called()
 
     drivers.async_set_poll_interval(None)
     assert drivers.update_interval == timedelta(minutes=15)

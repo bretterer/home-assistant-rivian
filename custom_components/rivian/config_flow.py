@@ -425,7 +425,9 @@ class RivianOptionsFlow(PairingFlowMixin, OptionsFlow):
         options = dict(entry.options)
         self._set_vehicle_control(options, vehicle_id, False)
         async_update_pair_issue(self.hass, entry, vehicle_id, "", False)
-        self.hass.config_entries.async_update_entry(entry, options=options)
+        if not self.hass.config_entries.async_update_entry(entry, options=options):
+            # unchanged options don't reload the entry, which drops the controls
+            self.hass.config_entries.async_schedule_reload(entry.entry_id)
         return self.async_abort(
             reason="key_removed",
             description_placeholders=self._placeholders(vehicle_id),
