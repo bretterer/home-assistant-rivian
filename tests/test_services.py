@@ -941,3 +941,19 @@ async def test_send_place_without_location(
         await send(call)
     assert err.value.translation_key == "place_without_location"
     share.assert_not_awaited()
+
+
+async def test_send_location_refuses_place_and_destination(
+    monkeypatch: pytest.MonkeyPatch, hass: SimpleNamespace, coordinator: MagicMock
+) -> None:
+    """A place and a destination together fail the action, and nothing is sent."""
+    monkeypatch.setattr(services, "ServiceValidationError", _TranslatedError)
+    share = _sharing(coordinator, ACCEPTED)
+    send = _handlers(hass)[services.SERVICE_SEND_LOCATION]
+
+    with pytest.raises(_TranslatedError) as err:
+        await send(
+            _location_call(place_id="place_id", name="REI", destination="REI Denver")
+        )
+    assert err.value.translation_key == "place_and_destination"
+    share.assert_not_awaited()

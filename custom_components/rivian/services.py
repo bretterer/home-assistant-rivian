@@ -408,10 +408,17 @@ def async_setup_services(hass: HomeAssistant) -> None:
     async def send_location(call: ServiceCall) -> None:
         """Send a location to the vehicle's navigation."""
         coordinator = await _async_get_controlled_vehicle(hass, call)
-        if ATTR_LOCATION in call.data and ATTR_DESTINATION in call.data:
-            raise ServiceValidationError(
-                translation_domain=DOMAIN, translation_key="location_and_destination"
-            )
+        if ATTR_DESTINATION in call.data:
+            # a place comes with its location, so name the place in the error
+            if "place_id" in call.data:
+                raise ServiceValidationError(
+                    translation_domain=DOMAIN, translation_key="place_and_destination"
+                )
+            if ATTR_LOCATION in call.data:
+                raise ServiceValidationError(
+                    translation_domain=DOMAIN,
+                    translation_key="location_and_destination",
+                )
         if (location := call.data.get(ATTR_DESTINATION)) is None:
             latitude, longitude = _coordinates(hass, call.data.get(ATTR_LOCATION))
             if place_id := call.data.get("place_id"):
