@@ -23,7 +23,7 @@ Any use of this integration is at the sole discretion and risk of the Rivian veh
 
 This integration is provided out of love and passion towards the Rivian ownership community. It focuses on building insights and awareness into the state of one's vehicle for use by the owner and the owner alone.
 
-This integration will not share user or vehicle data outside Home Assistant, a single-user environment hosted and running within an owner's private network and hardware systems.
+This integration will not share user or vehicle data outside Home Assistant, a single-user environment hosted and running within an owner's private network and hardware systems. The one exception is optional: with the **Outside temperature sensor** option on, the vehicle's location, rounded to about 1 km, is sent to [Open-Meteo](https://open-meteo.com/) for the outside temperature.
 
 ![Home Assistant Rivian Card](.github/images/home_assistant_rivian_entity_card.jpg)
 

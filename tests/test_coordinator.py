@@ -504,8 +504,10 @@ def test_hold_from_a_replaced_subscription_is_ignored(
         ),
         ({"data": {"createDepartureSchedule": None}}, "schedule_unconfirmed"),
         ({"data": None}, "schedule_unconfirmed"),
+        ({"data": ["unexpected"]}, "schedule_unconfirmed"),
+        ({"data": {"createDepartureSchedule": ["unexpected"]}}, "schedule_unconfirmed"),
     ],
-    ids=["failed", "no-result", "no-data"],
+    ids=["failed", "no-result", "no-data", "unexpected-data", "unexpected-result"],
 )
 async def test_only_an_explicit_failure_is_rejected(
     monkeypatch: pytest.MonkeyPatch, result: dict[str, Any], key: str
