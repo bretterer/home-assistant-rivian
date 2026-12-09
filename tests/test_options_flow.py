@@ -53,29 +53,61 @@ def _flow(options: dict[str, Any], keys: dict[str, bool]) -> Any:
     return flow
 
 
+CONTROL = {CONF_VEHICLE_CONTROL: ["device"]}
+
+
 @pytest.mark.parametrize(
-    ("keys", "menu"),
+    ("options", "keys", "menu"),
     [
-        ({}, ["settings", "add_key_truck", "add_key_suv"]),
+        ({}, {}, ["settings", "add_key_truck", "add_key_suv"]),
         (
+            {},
             {"truck": False},
             ["settings", "pair_key_truck", "add_key_suv", "remove_key_truck"],
         ),
-        ({"truck": True}, ["settings", "add_key_suv", "remove_key_truck"]),
+        (CONTROL, {"truck": True}, ["settings", "add_key_suv", "remove_key_truck"]),
         (
+            CONTROL,
             {"truck": True, "suv": True},
             ["settings", "remove_key_truck", "remove_key_suv"],
         ),
+        # left without vehicle control, as when an earlier version couldn't
+        # remove the key
+        (
+            {},
+            {"truck": True},
+            ["settings", "enable_key_truck", "add_key_suv", "remove_key_truck"],
+        ),
     ],
-    ids=["no-keys", "unpaired", "one-paired", "all-paired"],
+    ids=["no-keys", "unpaired", "one-paired", "all-paired", "paired-without-control"],
 )
-async def test_menu(keys: dict[str, bool], menu: list[str]) -> None:
-    """Each vehicle is listed: set up a key, pair it, or remove it."""
-    result = await _flow({}, keys).async_step_init()
+async def test_menu(
+    options: dict[str, Any], keys: dict[str, bool], menu: list[str]
+) -> None:
+    """Each vehicle is listed: set up a key, pair it, turn its control on, or remove it."""
+    result = await _flow(options, keys).async_step_init()
     assert list(result["menu"]) == menu
     assert result["menu"].get("add_key_suv", "Set up a phone key for SUV") == (
         "Set up a phone key for SUV"
     )
+
+
+async def test_enable_key_gives_back_vehicle_control() -> None:
+    """Without removing the key or pairing it again; saving reloads the entry."""
+    flow = _flow({"public_key": "public"}, {"truck": True})
+    await flow.async_step_init()
+    with patch.object(
+        config_flow.dr,
+        "async_get",
+        return_value=MagicMock(
+            async_get_or_create=MagicMock(return_value=MagicMock(id="truck-device"))
+        ),
+    ):
+        result = await flow.async_step_enable_key_truck()
+    assert result == {
+        "type": "create_entry",
+        "data": {"public_key": "public", CONF_VEHICLE_CONTROL: ["truck-device"]},
+    }
 
 
 async def test_vehicle_steps_confirm_with_back() -> None:

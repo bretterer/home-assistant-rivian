@@ -229,7 +229,9 @@ def departure_mutation_succeeded(data: dict[str, Any], key: str) -> bool | None:
     None if it reports neither, such as partial data with an error, after which
     the write may still have taken effect.
     """
-    success = ((data.get("data") or {}).get(key) or {}).get("success")
+    result = data.get("data")
+    result = result.get(key) if isinstance(result, dict) else None
+    success = result.get("success") if isinstance(result, dict) else None
     return success if isinstance(success, bool) else None
 
 
