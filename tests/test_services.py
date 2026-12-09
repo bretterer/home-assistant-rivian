@@ -542,6 +542,60 @@ async def test_send_location_defaults_to_home(
     share.assert_awaited_once_with("vehicle", "38.900000,-94.600000")
 
 
+async def test_send_location_destination(
+    hass: SimpleNamespace, coordinator: MagicMock
+) -> None:
+    """A destination is sent as it is, for Rivian to look up."""
+    share = _sharing(coordinator, ACCEPTED)
+    send = _handlers(hass)[services.SERVICE_SEND_LOCATION]
+    call = _location_call(destination="REI Denver")
+    del call.data[services.ATTR_LOCATION]
+
+    await send(call)
+    share.assert_awaited_once_with("vehicle", "REI Denver")
+
+
+def test_send_location_destination_is_trimmed(hass: SimpleNamespace) -> None:
+    """Spaces around a destination are dropped before it's sent."""
+    schema = _register(hass)[1][services.SERVICE_SEND_LOCATION]
+    data = schema({"device_id": "d", "destination": " 123 Main St, Boulder "})
+    assert data["destination"] == "123 Main St, Boulder"
+
+
+def test_send_location_schema_rejects(hass: SimpleNamespace) -> None:
+    """A destination of only spaces is refused."""
+    schema = _register(hass)[1][services.SERVICE_SEND_LOCATION]
+    with pytest.raises(vol.Invalid):
+        schema({"device_id": "d", "destination": "   "})
+
+
+def test_send_location_schema_leaves_both_to_the_action(hass: SimpleNamespace) -> None:
+    """The schema doesn't exclude either field, so the action's own error is shown."""
+    schema = _register(hass)[1][services.SERVICE_SEND_LOCATION]
+    # a plain dict schema: no wrapper (vol.All, a schema-wide validator) that
+    # could refuse both, and neither key exclusive
+    assert isinstance(schema, vol.Schema)
+    assert isinstance(schema.schema, dict)
+    assert not any(isinstance(key, vol.Exclusive) for key in schema.schema)
+    # a destination passes along with the device ID (the location validators are
+    # stubbed in these tests)
+    assert schema({"device_id": "d", "destination": "x"})["destination"] == "x"
+
+
+async def test_send_location_refuses_location_and_destination(
+    monkeypatch: pytest.MonkeyPatch, hass: SimpleNamespace, coordinator: MagicMock
+) -> None:
+    """A location and a destination together fail the action, and nothing is sent."""
+    monkeypatch.setattr(services, "ServiceValidationError", _TranslatedError)
+    share = _sharing(coordinator, ACCEPTED)
+    send = _handlers(hass)[services.SERVICE_SEND_LOCATION]
+
+    with pytest.raises(_TranslatedError) as err:
+        await send(_location_call(destination="REI Denver"))
+    assert err.value.translation_key == "location_and_destination"
+    share.assert_not_awaited()
+
+
 async def test_send_location_checks_permission(
     hass: SimpleNamespace, coordinator: MagicMock
 ) -> None:
