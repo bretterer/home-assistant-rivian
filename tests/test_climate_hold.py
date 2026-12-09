@@ -112,6 +112,7 @@ def holding(
     """
     coor = object.__new__(coordinator.VehicleCoordinator)
     coor._climate_hold_request = 0
+    coor._climate_hold_requested = False
     values = {
         "powerState": power_state,
         "climateHoldStatus": "off",
@@ -427,7 +428,7 @@ async def test_hold_turned_off_while_waiting_is_not_resent() -> None:
         await task
     assert coor.send_parallax_command.await_args_list == [
         call(coordinator.SET_CLIMATE_HOLD_RVM, True, still_wanted=ANY),
-        call(coordinator.SET_CLIMATE_HOLD_RVM, False),
+        call(coordinator.SET_CLIMATE_HOLD_RVM, False, still_wanted=ANY),
     ]
 
 
@@ -441,6 +442,22 @@ async def test_newer_hold_replaces_a_waiting_one() -> None:
         await first
     # The older one's resend is dropped; the newer one, to an awake vehicle, is sent
     assert coor.send_parallax_command.await_count == 2
+
+
+async def test_stop_yields_to_a_newer_start() -> None:
+    """A hold started while a stop subscribes isn't turned off by that stop."""
+    coor = holding([None], [])
+    stop_wanted: list[bool] = []
+
+    async def send(*args: Any, still_wanted: Any = None, **kwargs: Any) -> None:
+        if args[1] is False:
+            coor._climate_hold_request += 1  # a start arrives meanwhile
+            stop_wanted.append(still_wanted())
+
+    coor.send_parallax_command = AsyncMock(side_effect=send)
+    await coor.stop_climate_hold()
+    assert stop_wanted == [False]
+    assert not coor.climate_hold_requested
 
 
 async def test_switch_off_stops_a_waiting_hold() -> None:

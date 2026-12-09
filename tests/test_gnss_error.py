@@ -9,6 +9,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from custom_components.rivian import const, coordinator, sensor
+from homeassistant.const import DEGREE, UnitOfLength, UnitOfSpeed
 
 T0 = datetime(2026, 1, 1, 12, 0, tzinfo=UTC)
 ERROR = {
@@ -157,12 +158,12 @@ def test_sensor_gnss_error(key: str, component: str) -> None:
     [
         # Shown in the native unit
         ("altitude", None, 2.5),
-        ("altitude", "meters", 2.5),
+        ("altitude", UnitOfLength.METERS, 2.5),
         # Converted to the unit the sensor is shown in
-        ("altitude", "feet", 8.2),
-        ("speed", "miles_per_hour", 6.7),
+        ("altitude", UnitOfLength.FEET, 8.2),
+        ("speed", UnitOfSpeed.MILES_PER_HOUR, 6.7),
         # Bearing has no units to convert
-        ("bearing", "°", 3.0),
+        ("bearing", DEGREE, 3.0),
     ],
 )
 def test_accuracy_in_shown_unit(key: str, unit: str | None, accuracy: float) -> None:

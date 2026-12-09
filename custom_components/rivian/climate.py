@@ -154,8 +154,12 @@ class RivianClimateEntity(RivianVehicleControlEntity, ClimateEntity):
         Return whether one was running.
         """
         if self._get_value("climateHoldStatus") != "on":
-            # One may still be waiting to be sent again
-            self.coordinator.cancel_climate_hold_resend()
+            if self.coordinator.climate_hold_requested:
+                # Started but not on yet, which it may still come on
+                await self.coordinator.stop_climate_hold()
+            else:
+                # One may still be waiting to be sent again
+                self.coordinator.cancel_climate_hold_resend()
             return False
         await self.coordinator.stop_climate_hold()
         return True

@@ -58,6 +58,7 @@ def commanded(values: dict[str, object]) -> climate.RivianClimateEntity:
         send_parallax_command=AsyncMock(),
         send_vehicle_command=AsyncMock(),
         stop_climate_hold=AsyncMock(),
+        climate_hold_requested=False,
     )
     return cabin
 
@@ -99,6 +100,14 @@ async def test_off_without_a_hold_cancels_a_waiting_one() -> None:
     await cabin.async_set_hvac_mode(climate.HVACMode.OFF)
     cabin.coordinator.cancel_climate_hold_resend.assert_called_once()
     cabin.coordinator.stop_climate_hold.assert_not_awaited()
+
+
+async def test_off_stops_a_hold_still_starting() -> None:
+    """A hold started but not yet showing as on is stopped, not left to come on."""
+    cabin = commanded({"climateHoldStatus": "off"})
+    cabin.coordinator.climate_hold_requested = True
+    await cabin.async_set_hvac_mode(climate.HVACMode.OFF)
+    cabin.coordinator.stop_climate_hold.assert_awaited_once()
 
 
 def test_preset_order() -> None:

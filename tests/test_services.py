@@ -591,6 +591,11 @@ def test_send_location_schema_leaves_both_to_the_action(hass: SimpleNamespace) -
     # a destination passes along with the device ID (the location validators are
     # stubbed in these tests)
     assert schema({"device_id": "d", "destination": "x"})["destination"] == "x"
+    # coordinates alone, and with a destination, which the action refuses
+    location = {"latitude": 1.0, "longitude": 2.0}
+    assert schema({"device_id": "d", "location": location})["location"] == location
+    both = schema({"device_id": "d", "location": location, "destination": "x"})
+    assert both["location"] == location and both["destination"] == "x"
 
 
 async def test_send_location_refuses_location_and_destination(

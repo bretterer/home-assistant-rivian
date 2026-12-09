@@ -464,6 +464,14 @@ def precondition_departure(now: datetime, lead_minutes: int) -> datetime:
     return depart.astimezone(zone) if zone else depart
 
 
+def _parse_time(value: str) -> datetime | None:
+    """Parse a reported time, or None if it isn't a valid one."""
+    try:
+        return dt_util.parse_datetime(value)
+    except ValueError:  # well formatted, but not a real time
+        return None
+
+
 def is_precondition_schedule(schedule: dict[str, Any]) -> bool:
     """Return whether a schedule is one of HA's temporary precondition schedules.
 
@@ -569,6 +577,7 @@ class VehicleCoordinator(RivianDataUpdateCoordinator[dict[str, Any]]):
         self._subscribe_failures = 0
         # Bumped by each climate hold request, so an older one isn't sent again
         self._climate_hold_request = 0
+        self._climate_hold_requested = False
         # All of the vehicle's charging schedules (entities manage the first);
         # None until fetched successfully
         self._charging_schedules: list[dict[str, Any]] | None = None
@@ -1180,11 +1189,15 @@ class VehicleCoordinator(RivianDataUpdateCoordinator[dict[str, Any]]):
             # rechecked as it stands just before deleting, such as moved in the app
             return precondition_current_departure(schedule, time.time()) is not None
 
+        def keep(schedule: dict[str, Any]) -> bool:
+            # nor delete one renamed in the app meanwhile, which is no longer HA's
+            return not is_precondition_schedule(schedule) or still_current(schedule)
+
         for schedule in self._precondition_schedules():
             if still_current(schedule):
                 continue
             try:
-                await self.delete_departure_schedule(schedule["id"], keep=still_current)
+                await self.delete_departure_schedule(schedule["id"], keep=keep)
             except Exception as err:  # noqa: BLE001
                 # Retried soon; if it's gone, the next list won't have it
                 self._precondition_cleanup_failed = True
@@ -1515,7 +1528,7 @@ class VehicleCoordinator(RivianDataUpdateCoordinator[dict[str, Any]]):
         self._last_message = dt_util.utcnow()
         for item in vijson.values():
             if isinstance(item, dict) and isinstance(ts := item.get("timeStamp"), str):
-                self._note_report(dt_util.parse_datetime(ts))
+                self._note_report(_parse_time(ts))
         vehicle_info = self._build_vehicle_info_dict(vijson)
         self.async_set_updated_data(vehicle_info)
         self._error_count = 0
@@ -1538,7 +1551,7 @@ class VehicleCoordinator(RivianDataUpdateCoordinator[dict[str, Any]]):
         self._last_message = dt_util.utcnow()
         lat, lon = location.get("latitude"), location.get("longitude")
         fix_time = (
-            dt_util.parse_datetime(ts)
+            _parse_time(ts)
             if isinstance(ts := location.get("timeStamp"), str)
             else None
         )
@@ -1958,6 +1971,7 @@ class VehicleCoordinator(RivianDataUpdateCoordinator[dict[str, Any]]):
         sent again once the hold is turned off or started again.
         """
         self._climate_hold_request += 1
+        self._climate_hold_requested = True
         request = self._climate_hold_request
 
         def still_wanted() -> bool:
@@ -2058,12 +2072,25 @@ class VehicleCoordinator(RivianDataUpdateCoordinator[dict[str, Any]]):
     def cancel_climate_hold_resend(self) -> None:
         """Keep a climate hold waiting to be sent again from being sent."""
         self._climate_hold_request += 1
+        self._climate_hold_requested = False
+
+    @property
+    def climate_hold_requested(self) -> bool:
+        """Return whether a climate hold was started and not stopped since.
+
+        It may not show as on yet, or still be waiting to be sent again.
+        """
+        return self._climate_hold_requested
 
     async def stop_climate_hold(self) -> None:
         """Stop a climate hold, and any still waiting to be sent again."""
         self.cancel_climate_hold_resend()
+        request = self._climate_hold_request
         await self.send_parallax_command(
-            SET_CLIMATE_HOLD_RVM, encode_climate_hold(False)
+            SET_CLIMATE_HOLD_RVM,
+            encode_climate_hold(False),
+            # a hold started again meanwhile takes over
+            still_wanted=lambda: request == self._climate_hold_request,
         )
 
     async def set_climate_hold_duration(self, minutes: int) -> None:

@@ -111,6 +111,7 @@ def _setup_mock_environment() -> None:
             vol_mod.In = identity  # type: ignore[attr-defined]
             vol_mod.All = identity  # type: ignore[attr-defined]
             vol_mod.Any = identity  # type: ignore[attr-defined]
+            vol_mod.Invalid = type("Invalid", (Exception,), {})  # type: ignore[attr-defined]
             sys.modules["voluptuous"] = vol_mod
 
     if "homeassistant" not in sys.modules:
@@ -532,6 +533,9 @@ def _setup_mock_environment() -> None:
         cv_mod.ensure_list = lambda x: x if isinstance(x, list) else [x]  # type: ignore[attr-defined]
         cv_mod.positive_int = int  # type: ignore[attr-defined]
         cv_mod.url = str  # type: ignore[attr-defined]
+        # floats, without Home Assistant's range checks
+        cv_mod.latitude = float  # type: ignore[attr-defined]
+        cv_mod.longitude = float  # type: ignore[attr-defined]
 
         def cv_time(value: Any) -> time:
             """Like Home Assistant's cv.time and dt_util.parse_time."""
