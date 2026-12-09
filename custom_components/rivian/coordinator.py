@@ -770,16 +770,27 @@ class VehicleCoordinator(RivianDataUpdateCoordinator[dict[str, Any]]):
             )
 
     async def update_departure_schedule(
-        self, schedule_id: str, changes: dict[str, Any]
-    ) -> None:
-        """Update a departure schedule via Rivian API mutation."""
+        self,
+        schedule_id: str,
+        changes: dict[str, Any],
+        only_if: Callable[[dict[str, Any]], bool] | None = None,
+    ) -> bool:
+        """Update a departure schedule via Rivian API mutation.
+
+        ``only_if`` is checked against the schedule as it stands just before, under
+        the lock; unless it returns True, or the schedule is gone, it isn't updated.
+        Returns whether it was.
+        """
         self._require_departure_support()
         # hold the lock across read, merge and send so a concurrent mutation cannot
         # merge its own changes against a now-stale cached schedule
         async with self._departure_lock:
             await self._ensure_fresh_departure_schedules()
             self._require_departure_schedules()
-            if not (current := self.get_departure_schedule(schedule_id)):
+            current = self.get_departure_schedule(schedule_id)
+            if only_if and not (current and only_if(current)):
+                return False
+            if not current:
                 raise ServiceValidationError(
                     translation_domain=DOMAIN,
                     translation_key="schedule_not_found",
@@ -792,6 +803,7 @@ class VehicleCoordinator(RivianDataUpdateCoordinator[dict[str, Any]]):
                     self.vehicle_id, schedule_id, schedule
                 ),
             )
+            return True
 
     async def delete_departure_schedule(
         self,
@@ -815,21 +827,30 @@ class VehicleCoordinator(RivianDataUpdateCoordinator[dict[str, Any]]):
                 )
             if keep and keep(schedule):
                 return False
-            # deleting the last schedule leaves an empty list, which is then real
-            self._expect_empty_schedules = self._departure_schedules == [schedule]
             try:
                 await self._departure_schedule_mutation(
                     "deleteDepartureSchedule",
                     self.api.delete_departure_schedule(self.vehicle_id, schedule_id),
+                    # deleting the last schedule leaves an empty list, which is
+                    # then real
+                    expect_empty=self._departure_schedules == [schedule],
                 )
             finally:
                 self._expect_empty_schedules = False
             return True
 
     async def _departure_schedule_mutation(
-        self, key: str, request: Coroutine[Any, Any, ClientResponse]
+        self,
+        key: str,
+        request: Coroutine[Any, Any, ClientResponse],
+        *,
+        expect_empty: bool = False,
     ) -> None:
-        """Run a departure schedule mutation and refresh the schedules."""
+        """Run a departure schedule mutation and refresh the schedules.
+
+        With ``expect_empty``, an empty list is taken as real once Rivian has
+        accepted the mutation, not while it's pending, as one can come and go then.
+        """
         try:
             response = await request
             data = await response.json()
@@ -874,6 +895,9 @@ class VehicleCoordinator(RivianDataUpdateCoordinator[dict[str, Any]]):
             # merging stale data. Only an authoritative payload (in
             # _process_departure_schedules) clears the flag.
             self._departure_stale = True
+            # nor is an empty list held from before or during it: refused, it's not
+            # real, and accepted, the refresh replaces it
+            self._cancel_empty_list_hold()
         if (succeeded := departure_mutation_succeeded(data, key)) is not True:
             # Only an explicit failure means nothing was written; no result, such
             # as partial data with an error, may follow a write that took effect
@@ -886,6 +910,7 @@ class VehicleCoordinator(RivianDataUpdateCoordinator[dict[str, Any]]):
                 ),
                 translation_placeholders={"action": key, "reason": str(redact(data))},
             )
+        self._expect_empty_schedules = expect_empty
         # clear before resubscribing: the refreshed list often arrives during the
         # resubscribe itself, and clearing afterwards would discard that signal
         self._departure_refreshed.clear()
@@ -1138,16 +1163,20 @@ class VehicleCoordinator(RivianDataUpdateCoordinator[dict[str, Any]]):
                     "departureSettings": {"comfortSettings": comfort},
                 }
                 now = time.time()
-                if current := next(
-                    (
+
+                def still_current(schedule: dict[str, Any]) -> bool:
+                    # not renamed, or moved, by a change that was pending
+                    return is_precondition_schedule(
                         schedule
-                        for schedule in self._precondition_schedules()
-                        if precondition_current_departure(schedule, now)
-                    ),
+                    ) and precondition_current_departure(schedule, now)
+
+                current = next(
+                    (s for s in self._precondition_schedules() if still_current(s)),
                     None,
+                )
+                if not current or not await self.update_departure_schedule(
+                    current["id"], changes, only_if=still_current
                 ):
-                    await self.update_departure_schedule(current["id"], changes)
-                else:
                     await self.create_departure_schedule(
                         deep_merge(
                             DEFAULT_DEPARTURE_SCHEDULE,

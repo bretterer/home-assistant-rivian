@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import time
 from typing import Any, Final
 
+from aiohttp import ClientError
 from rivian.exceptions import RivianApiException
 from rivian.utils import place_url
 import voluptuous as vol
@@ -447,7 +448,17 @@ def async_setup_services(hass: HomeAssistant) -> None:
             response = await coordinator.api.send_location_to_vehicle(
                 coordinator.vehicle_id, location
             )
-            data = (await response.json()).get("data") or {}
+            if not isinstance(body := await response.json(), dict):
+                raise TypeError("no JSON object")
+            data = body.get("data") or {}
+        except (ClientError, ValueError, TypeError, AttributeError) as err:
+            # Such as an error page or empty body instead of JSON, which the client
+            # can fail on reading itself: Rivian may still have sent it
+            raise HomeAssistantError(
+                translation_domain=DOMAIN,
+                translation_key="location_failed",
+                translation_placeholders={"error": type(err).__name__},
+            ) from err
         except RivianApiException as err:
             raise HomeAssistantError(
                 translation_domain=DOMAIN,
