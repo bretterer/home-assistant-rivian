@@ -83,6 +83,19 @@ async def test_unreadable_response_is_an_unknown_outcome(
         )
     assert err.value.translation_key == "schedule_unconfirmed"
 
+    # an empty body, or the client failing on a null one itself
+    response.json = AsyncMock(return_value=None)
+
+    async def null_in_client() -> MagicMock:
+        raise AttributeError("'NoneType' object has no attribute 'get'")
+
+    for empty in (request(), null_in_client()):
+        with pytest.raises(_TranslatedError) as err:
+            await coordinator._departure_schedule_mutation(
+                "createDepartureSchedule", empty
+            )
+        assert err.value.translation_key == "schedule_unconfirmed"
+
 
 @pytest.mark.parametrize("success", [True, False])
 async def test_empty_list_expected_once_the_last_delete_is_accepted(

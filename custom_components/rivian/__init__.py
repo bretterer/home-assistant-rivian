@@ -158,7 +158,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: RivianConfigEntry) -> bo
         # the Wi-Fi MAC comes with Parallax, often after the entities are set up
         entry.async_on_unload(
             coor.async_add_listener(
-                partial(_async_link_mac, hass, coor, vehicles[vehicle_id]["vin"])
+                partial(_async_link_mac, hass, entry, coor, vehicles[vehicle_id]["vin"])
             )
         )
 
@@ -232,7 +232,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: RivianConfigEntry) -> bo
 
 @callback
 def _async_link_mac(
-    hass: HomeAssistant, coordinator: VehicleCoordinator, vin: str
+    hass: HomeAssistant,
+    entry: RivianConfigEntry,
+    coordinator: VehicleCoordinator,
+    vin: str,
 ) -> None:
     """Link the vehicle's device by its Wi-Fi MAC once it's known.
 
@@ -243,7 +246,7 @@ def _async_link_mac(
     connection = (CONNECTION_NETWORK_MAC, format_mac(mac))
     registry = dr.async_get(hass)
     if (
-        device := registry.async_get_device(identifiers={(DOMAIN, vin)})
+        device := registry.async_get_device_by_identifier((DOMAIN, vin), entry.entry_id)
     ) and connection not in device.connections:
         registry.async_update_device(device.id, merge_connections={connection})
 
