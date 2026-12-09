@@ -18,7 +18,11 @@ from .const import ACTIVE_CHARGING_STATES
 from .coordinator import RivianConfigEntry, VehicleCoordinator
 from .data_classes import RivianSwitchEntityDescription
 from .entity import RivianVehicleControlEntity, RivianVehicleEntity
-from .helpers import departure_schedule_summary, track_departure_schedule_entities
+from .helpers import (
+    departure_schedule_summary,
+    has_vehicle_control,
+    track_departure_schedule_entities,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -119,7 +123,7 @@ async def async_setup_entry(
     entities = [
         RivianSwitchEntity(coordinators[vehicle_id], entry, description, vehicle)
         for vehicle_id, vehicle in vehicles.items()
-        if vehicle.get("phone_identity_id")
+        if has_vehicle_control(vehicle)
         for description in SWITCHES
         if description.supported_feature is None
         or description.supported_feature in vehicle.get("supported_features", [])

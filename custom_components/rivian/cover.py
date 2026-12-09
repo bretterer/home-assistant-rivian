@@ -19,7 +19,7 @@ from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from .coordinator import RivianConfigEntry
 from .data_classes import RivianCoverEntityDescription
 from .entity import RivianVehicleControlEntity
-from .helpers import async_remove_stale_entities
+from .helpers import async_remove_stale_entities, has_vehicle_control
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -46,13 +46,14 @@ COVERS: Final[dict[str | None, tuple[RivianCoverEntityDescription, ...]]] = {
                 command=VehicleCommand.OPEN_FRUNK
             ),
         ),
+    ),
+    # Like the Rivian app, only for vehicles that can open and close their
+    # windows remotely (not the R2)
+    "WINDOWS_CMD": (
         RivianCoverEntityDescription(
             key="windows",
             device_class=CoverDeviceClass.WINDOW,
             translation_key="windows",
-            # The R2 can't open or close its windows remotely, even from the
-            # Rivian app
-            models=("R1",),
             is_closed=lambda coor: not any(coor.get(key) == "open" for key in WINDOWS),
             # Not "moving", which doesn't say which way
             is_opening=lambda coor: coor.get("windowsNextAction") == "opening",
@@ -141,31 +142,26 @@ async def async_setup_entry(
     entities = [
         RivianCoverEntity(coordinators[vehicle_id], entry, description, vehicle)
         for vehicle_id, vehicle in vehicles.items()
-        if vehicle.get("phone_identity_id")
+        if has_vehicle_control(vehicle)
         for feature, descriptions in COVERS.items()
         if feature is None or feature in (vehicle.get("supported_features", []))
         for description in descriptions
-        if _for_model(description, vehicle["model"])
     ]
-    # earlier versions created the windows cover for the R2 too
+    # earlier versions created the windows cover for every vehicle; remove it from
+    # those that report their features without WINDOWS_CMD, like the R2
     async_remove_stale_entities(
         hass,
         COVER_DOMAIN,
         (
             f"{vehicle['vin']}-{description.key}"
             for vehicle in vehicles.values()
-            for descriptions in COVERS.values()
-            for description in descriptions
-            if not _for_model(description, vehicle["model"])
+            if (features := vehicle.get("supported_features"))
+            and "WINDOWS_CMD" not in features
+            for description in COVERS["WINDOWS_CMD"]
         ),
         (entity.unique_id for entity in entities),
     )
     async_add_entities(entities)
-
-
-def _for_model(description: RivianCoverEntityDescription, model: str) -> bool:
-    """Return whether a cover is created for a vehicle model."""
-    return description.models is None or any(m in model for m in description.models)
 
 
 class RivianCoverEntity(RivianVehicleControlEntity, CoverEntity):

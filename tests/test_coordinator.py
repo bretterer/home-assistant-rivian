@@ -566,14 +566,35 @@ class _TranslatedError(Exception):
         self.translation_placeholders = kwargs.get("translation_placeholders")
 
 
-def _model_coordinator(model: str) -> VehicleCoordinator:
+def _model_coordinator(
+    model: str, supported_features: list[str] | None = None
+) -> VehicleCoordinator:
     return VehicleCoordinator(
         hass=MagicMock(),
         config_entry=MagicMock(),
         client=MagicMock(),
         vehicle_id="V",
         model=model,
+        supported_features=supported_features,
     )
+
+
+@pytest.mark.parametrize(
+    ("model", "features", "supported"),
+    [
+        ("R1T", ["SCHED_DPRT", "WINDOWS_CMD"], True),
+        ("R2", ["LIFTGATE_CMD"], False),
+        # the feature decides, like in the Rivian app
+        ("R1S", ["WINDOWS_CMD"], False),
+        ("R2", ["SCHED_DPRT"], True),
+    ],
+)
+def test_departure_schedule_support_by_feature(
+    model: str, features: list[str], supported: bool
+) -> None:
+    """Vehicles with SCHED_DPRT have departure schedules; the R2 doesn't list it."""
+    coordinator = _model_coordinator(model, features)
+    assert coordinator.supports_departure_schedules is supported
 
 
 @pytest.mark.parametrize(
@@ -581,7 +602,7 @@ def _model_coordinator(model: str) -> VehicleCoordinator:
     [("R1T", True), ("R1S", True), ("R2", False)],
 )
 def test_departure_schedule_support_by_model(model: str, supported: bool) -> None:
-    """The R2 has no departure schedules."""
+    """Without a feature list, the R2 has no departure schedules."""
     assert _model_coordinator(model).supports_departure_schedules is supported
 
 
@@ -619,3 +640,32 @@ async def test_r2_departure_actions_say_its_unsupported(
     assert err.value.translation_key == "departure_schedules_unsupported"
     assert err.value.translation_placeholders == {"model": "R2"}
     coordinator.api.create_departure_schedule.assert_not_called()
+
+
+def test_fast_key_polling_backs_off_on_errors() -> None:
+    """Errors back off from the per-minute key polling, and success returns to it."""
+    from datetime import timedelta
+
+    drivers = object.__new__(coordinator_module.DriverKeyCoordinator)
+    drivers.update_interval = timedelta(minutes=15)
+    drivers._schedule_refresh = MagicMock()
+    drivers.async_request_refresh = MagicMock()
+    drivers.config_entry = MagicMock()
+    drivers.hass = MagicMock()
+    drivers.data = {"getVehicle": {}}
+
+    drivers.async_set_poll_interval(60)
+    assert drivers.update_interval == timedelta(seconds=60)
+
+    drivers._error_count = 2
+    drivers._set_update_interval()
+    assert drivers.update_interval == timedelta(seconds=240)
+
+    drivers._error_count = 0
+    drivers._set_update_interval()
+    assert drivers.update_interval == timedelta(seconds=60)
+    # the successful fetch that ended the errors isn't followed by another
+    drivers.async_request_refresh.assert_not_called()
+
+    drivers.async_set_poll_interval(None)
+    assert drivers.update_interval == timedelta(minutes=15)

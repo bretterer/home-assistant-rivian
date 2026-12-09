@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 import asyncio
-from collections.abc import Awaitable, Callable, Coroutine
+from collections.abc import Awaitable, Callable, Collection, Coroutine
 import contextlib
 from dataclasses import dataclass
 from datetime import UTC, datetime, time as dt_time, timedelta
@@ -187,14 +187,15 @@ class RivianDataUpdateCoordinator(DataUpdateCoordinator[T], ABC, Generic[T]):
         """Set the update interval or calculate new one based on errors."""
         if not seconds:
             seconds = min(self._update_interval_seconds * 2**self._error_count, 900)
-        if self._update_interval_seconds != seconds:
-            refresh = self.update_interval and self._update_interval_seconds > seconds
+        # compared with the interval in use, which can be set apart from the usual
+        current = (
+            self.update_interval.total_seconds()
+            if self.update_interval
+            else self._update_interval_seconds
+        )
+        if current != seconds:
             self.update_interval = timedelta(seconds=seconds)
-            if refresh and self.data:
-                task = self.async_request_refresh()
-                self.config_entry.async_create_task(self.hass, task)
-            else:
-                self._schedule_refresh()
+            self._schedule_refresh()
             _LOGGER.info("Polling set to %s seconds", seconds)
 
     async def _async_update_data(self) -> T:
@@ -335,6 +336,21 @@ class DriverKeyCoordinator(RivianDataUpdateCoordinator[dict[str, Any]]):
     async def _fetch_data(self) -> ClientResponse:
         """Fetch the data."""
         return await self.api.get_drivers_and_keys(vehicle_id=self.vehicle_id)
+
+    @callback
+    def async_set_poll_interval(self, seconds: float | None) -> None:
+        """Poll every `seconds`, or at the usual interval with None.
+
+        Errors still back off from it, as from the usual interval.
+        """
+        if seconds:
+            self._update_interval_seconds = seconds
+        else:
+            self.__dict__.pop("_update_interval_seconds", None)
+        self.update_interval = timedelta(
+            seconds=min(self._update_interval_seconds * 2**self._error_count, 900)
+        )
+        self._schedule_refresh()
 
     def get_device_details(self, identity_id: str) -> dict[str, Any] | None:
         """Get the details of a device."""
@@ -508,6 +524,7 @@ class VehicleCoordinator(RivianDataUpdateCoordinator[dict[str, Any]]):
         client: Rivian,
         vehicle_id: str,
         model: str,
+        supported_features: Collection[str] | None = None,
     ) -> None:
         """Initialize the coordinator."""
         super().__init__(hass=hass, config_entry=config_entry, client=client)
@@ -515,7 +532,9 @@ class VehicleCoordinator(RivianDataUpdateCoordinator[dict[str, Any]]):
         self.model = model
         # Without them, departure schedules aren't subscribed to and the actions
         # that use them are refused
-        self.supports_departure_schedules = has_departure_schedules(model)
+        self.supports_departure_schedules = has_departure_schedules(
+            model, supported_features
+        )
         self.charging_coordinator = ChargingCoordinator(
             hass=hass, config_entry=config_entry, client=client, vehicle_id=vehicle_id
         )

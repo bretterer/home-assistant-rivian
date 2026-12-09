@@ -80,3 +80,16 @@ async def test_keyless_button_not_created_without_departure_schedules(
 
     (possible, created) = calls[-1]
     assert "R2VIN-precondition_cabin" in possible - created
+
+
+async def test_pair_button_removed(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Pairing moved to the options flow, so each vehicle's Pair button is removed."""
+    calls = _stale(button, monkeypatch)
+    hass, entry = _hass()
+
+    await button.async_setup_entry(hass, entry, MagicMock())
+
+    assert any(
+        {"PAIRED-pair", "KEYLESS-pair", "R2VIN-pair"} <= possible - created
+        for possible, created in calls
+    )
