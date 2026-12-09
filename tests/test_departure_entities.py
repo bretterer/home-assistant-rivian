@@ -139,3 +139,8 @@ def test_summary_departure_time() -> None:
     summary = helpers.departure_schedule_summary(schedule, "°C")
     assert summary["departure_time"] == "12:12"
     assert "time" not in summary
+
+    # wrapped past midnight, like the schedules' processing
+    schedule["occurrence"]["startsAtMin"] = 1470
+    summary = helpers.departure_schedule_summary(schedule, "°C")
+    assert summary["departure_time"] == "00:30"

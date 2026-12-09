@@ -506,12 +506,19 @@ async def test_send_location_rejected(
 ) -> None:
     """A location Rivian doesn't accept fails the action."""
     monkeypatch.setattr(services, "HomeAssistantError", _TranslatedError)
-    _sharing(coordinator, None)
+    _sharing(coordinator, {"publishResponse": {"result": 1}})
     send = _handlers(hass)[services.SERVICE_SEND_LOCATION]
 
     with pytest.raises(_TranslatedError) as err:
         await send(_location_call())
     assert err.value.translation_key == "location_rejected"
+
+    # no result at all doesn't say it was refused
+    _sharing(coordinator, None)
+    with pytest.raises(_TranslatedError) as err:
+        await send(_location_call())
+    assert err.value.translation_key == "location_failed"
+    assert err.value.translation_placeholders == {"error": "no result"}
 
 
 async def test_send_location_api_error(
