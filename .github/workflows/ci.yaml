@@ -22,7 +22,7 @@ jobs:
       # uv installs much faster than pip, and its cache keeps wheels built
       # from source (habluetooth) between runs.
       - name: Set up uv and Python
-        uses: astral-sh/setup-uv@v10
+        uses: astral-sh/setup-uv@v10.4.2
         with:
           python-version: "3.14"
           activate-environment: true
