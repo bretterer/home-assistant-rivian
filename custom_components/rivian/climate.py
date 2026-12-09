@@ -16,7 +16,7 @@ from homeassistant.components.climate import (
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import ATTR_TEMPERATURE, PRECISION_WHOLE, UnitOfTemperature
 from homeassistant.core import HomeAssistant
-from homeassistant.exceptions import ServiceValidationError
+from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from .const import DOMAIN
@@ -155,8 +155,14 @@ class RivianClimateEntity(RivianVehicleControlEntity, ClimateEntity):
         """
         if self._get_value("climateHoldStatus") != "on":
             if self.coordinator.climate_hold_requested:
-                # Started but not on yet, which it may still come on
-                await self.coordinator.stop_climate_hold()
+                # Started but not on yet, which it may still come on. Turning
+                # off the rest goes ahead even if this fails
+                try:
+                    await self.coordinator.stop_climate_hold()
+                except HomeAssistantError as err:
+                    _LOGGER.warning(
+                        "Couldn't stop a climate hold still starting: %s", err
+                    )
             else:
                 # One may still be waiting to be sent again
                 self.coordinator.cancel_climate_hold_resend()

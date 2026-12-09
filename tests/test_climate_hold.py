@@ -113,6 +113,7 @@ def holding(
     coor = object.__new__(coordinator.VehicleCoordinator)
     coor._climate_hold_request = 0
     coor._climate_hold_requested = False
+    coor._climate_hold_starts = 0
     values = {
         "powerState": power_state,
         "climateHoldStatus": "off",
@@ -451,13 +452,27 @@ async def test_stop_yields_to_a_newer_start() -> None:
 
     async def send(*args: Any, still_wanted: Any = None, **kwargs: Any) -> None:
         if args[1] is False:
-            coor._climate_hold_request += 1  # a start arrives meanwhile
+            coor._climate_hold_starts += 1  # a start arrives meanwhile
             stop_wanted.append(still_wanted())
 
     coor.send_parallax_command = AsyncMock(side_effect=send)
     await coor.stop_climate_hold()
     assert stop_wanted == [False]
     assert not coor.climate_hold_requested
+
+
+async def test_stop_kept_when_a_resend_is_cancelled() -> None:
+    """Turning climate off while the switch's stop subscribes doesn't drop it."""
+    coor = holding([None], [])
+    stop_wanted: list[bool] = []
+
+    async def send(*args: Any, still_wanted: Any = None, **kwargs: Any) -> None:
+        coor.cancel_climate_hold_resend()  # climate off, with no hold on
+        stop_wanted.append(still_wanted())
+
+    coor.send_parallax_command = AsyncMock(side_effect=send)
+    await coor.stop_climate_hold()
+    assert stop_wanted == [True]
 
 
 async def test_switch_off_stops_a_waiting_hold() -> None:

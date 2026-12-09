@@ -578,6 +578,8 @@ class VehicleCoordinator(RivianDataUpdateCoordinator[dict[str, Any]]):
         # Bumped by each climate hold request, so an older one isn't sent again
         self._climate_hold_request = 0
         self._climate_hold_requested = False
+        # Counts starts only, which a stop gives way to
+        self._climate_hold_starts = 0
         # All of the vehicle's charging schedules (entities manage the first);
         # None until fetched successfully
         self._charging_schedules: list[dict[str, Any]] | None = None
@@ -1972,6 +1974,7 @@ class VehicleCoordinator(RivianDataUpdateCoordinator[dict[str, Any]]):
         """
         self._climate_hold_request += 1
         self._climate_hold_requested = True
+        self._climate_hold_starts += 1
         request = self._climate_hold_request
 
         def still_wanted() -> bool:
@@ -2085,12 +2088,12 @@ class VehicleCoordinator(RivianDataUpdateCoordinator[dict[str, Any]]):
     async def stop_climate_hold(self) -> None:
         """Stop a climate hold, and any still waiting to be sent again."""
         self.cancel_climate_hold_resend()
-        request = self._climate_hold_request
+        starts = self._climate_hold_starts
         await self.send_parallax_command(
             SET_CLIMATE_HOLD_RVM,
             encode_climate_hold(False),
-            # a hold started again meanwhile takes over
-            still_wanted=lambda: request == self._climate_hold_request,
+            # a hold started again meanwhile takes over; cancelling a resend doesn't
+            still_wanted=lambda: starts == self._climate_hold_starts,
         )
 
     async def set_climate_hold_duration(self, minutes: int) -> None:

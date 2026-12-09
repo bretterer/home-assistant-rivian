@@ -110,6 +110,15 @@ async def test_off_stops_a_hold_still_starting() -> None:
     cabin.coordinator.stop_climate_hold.assert_awaited_once()
 
 
+async def test_failed_stop_of_a_starting_hold_still_turns_off() -> None:
+    """Preconditioning is still turned off if stopping a starting hold fails."""
+    cabin = commanded({"climateHoldStatus": "off"})
+    cabin.coordinator.climate_hold_requested = True
+    cabin.coordinator.stop_climate_hold.side_effect = climate.HomeAssistantError()
+    await cabin.async_set_hvac_mode(climate.HVACMode.OFF)
+    cabin.coordinator.send_vehicle_command.assert_awaited_once()
+
+
 def test_preset_order() -> None:
     """Pet comfort shows first, then climate hold, defrost/defog, LO/HI."""
     values = {"defrostDefogStatus": "on", "hvacTargetTemperature": 0}
