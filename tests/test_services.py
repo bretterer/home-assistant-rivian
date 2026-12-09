@@ -571,6 +571,15 @@ def test_send_location_schema_rejects(hass: SimpleNamespace) -> None:
         schema({"device_id": "d", "destination": "   "})
 
 
+def test_send_location_schema_takes_a_place_without_an_address(
+    hass: SimpleNamespace,
+) -> None:
+    """search_places gives None for a place without one, which can be passed on."""
+    schema = _register(hass)[1][services.SERVICE_SEND_LOCATION]
+    call = {"device_id": "d", "place_id": "p", "name": "REI", "address": None}
+    assert schema(call)["address"] is None
+
+
 def test_send_location_schema_leaves_both_to_the_action(hass: SimpleNamespace) -> None:
     """The schema doesn't exclude either field, so the action's own error is shown."""
     schema = _register(hass)[1][services.SERVICE_SEND_LOCATION]

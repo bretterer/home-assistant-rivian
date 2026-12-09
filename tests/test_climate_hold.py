@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import AsyncMock, MagicMock, call, patch
+from unittest.mock import ANY, AsyncMock, MagicMock, call, patch
 
 import pytest
 
@@ -135,7 +135,7 @@ def holding(
             for listener in listeners:
                 listener()
 
-    async def send(*_args: Any) -> None:
+    async def send(*_args: Any, **_kwargs: Any) -> None:
         nonlocal sent
         sent += 1
         if sent == 1:
@@ -194,9 +194,31 @@ async def test_lost_hold_resent_once_the_vehicle_wakes(
     await coor.start_climate_hold()
     assert coor.send_parallax_command.await_args_list == [
         call(coordinator.SET_CLIMATE_HOLD_RVM, True),
-        call(coordinator.SET_CLIMATE_HOLD_RVM, True),
+        call(coordinator.SET_CLIMATE_HOLD_RVM, True, still_wanted=ANY),
     ]
     coor.unsubscribe.assert_called_once()
+
+
+@pytest.mark.parametrize("superseded", [False, True])
+async def test_resend_checked_again_just_before_sending(superseded: bool) -> None:
+    """A hold stopped or replaced while its resend subscribes isn't sent again."""
+    coor = holding([FAILED, None], WAKES)
+    original = coor.send_parallax_command.side_effect
+    sent: list[Any] = []
+
+    async def send(*args: Any, still_wanted: Any = None, **kwargs: Any) -> None:
+        if still_wanted:
+            await asyncio.sleep(0)  # subscribing to the command's state
+            if superseded:
+                coor.cancel_climate_hold_resend()
+            if not still_wanted():
+                return
+        sent.append(args)
+        await original(*args, **kwargs)
+
+    coor.send_parallax_command.side_effect = send
+    await coor.start_climate_hold()
+    assert len(sent) == (1 if superseded else 2)
 
 
 async def test_resend_waits_for_a_hold_still_starting_up() -> None:
@@ -220,7 +242,7 @@ async def test_restart_before_the_result_is_not_a_loss() -> None:
     coor = holding([], [])
     sends = 0
 
-    async def send(*_args: Any) -> None:
+    async def send(*_args: Any, **_kwargs: Any) -> None:
         nonlocal sends
         sends += 1
         for update in (*WAKES, *RESTARTS):
@@ -239,7 +261,7 @@ async def test_hold_restarting_at_the_result_is_waited_out() -> None:
     sends = 0
     status_at_resend = None
 
-    async def send(*_args: Any) -> None:
+    async def send(*_args: Any, **_kwargs: Any) -> None:
         nonlocal sends, status_at_resend
         sends += 1
         if sends == 2:
@@ -282,10 +304,10 @@ async def test_stale_replay_does_not_end_the_restart() -> None:
 
     original = coor.send_parallax_command.side_effect
 
-    async def send(*args: Any) -> None:
+    async def send(*args: Any, **kwargs: Any) -> None:
         if coor.send_parallax_command.await_count == 2:
             status_at_resend.append(coor.values["climateHoldStatus"])  # type: ignore[attr-defined]
-        await original(*args)
+        await original(*args, **kwargs)
 
     coor.send_parallax_command.side_effect = send
     task = asyncio.get_running_loop().create_task(replay_then_finish())
@@ -313,7 +335,7 @@ async def test_vehicle_already_awake_when_watching() -> None:
     coor = holding([], [])
     sends = 0
 
-    async def send(*_args: Any) -> None:
+    async def send(*_args: Any, **_kwargs: Any) -> None:
         nonlocal sends
         sends += 1
         if sends == 1:

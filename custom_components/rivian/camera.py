@@ -9,7 +9,7 @@ import logging
 from pathlib import Path
 from typing import Any, Final
 
-from aiohttp import ClientError, ClientWebSocketResponse, WSMsgType
+from aiohttp import ClientError, ClientResponseError, ClientWebSocketResponse, WSMsgType
 from rivian.exceptions import RivianApiException
 from webrtc_models import RTCIceCandidateInit
 
@@ -20,6 +20,7 @@ from homeassistant.components.camera import (
     CameraEntityFeature,
     WebRTCAnswer,
     WebRTCCandidate,
+    WebRTCError,
     WebRTCSendMessage,
 )
 from homeassistant.config_entries import ConfigEntry
@@ -88,6 +89,12 @@ async def async_setup_entry(
         for vehicle_id, vehicle in vehicles.items()
         for camera in vehicle_cameras(vehicle)
     ]
+    # The vehicle serves one viewer at a time, across its cameras
+    vehicle_cameras_by_id: dict[str, list[RivianGearGuardCamera]] = {}
+    for camera in cameras:
+        siblings = vehicle_cameras_by_id.setdefault(camera.coordinator.vehicle_id, [])
+        siblings.append(camera)
+        camera.vehicle_cameras = siblings
     # Remove cameras a vehicle no longer gets, e.g. once Connect+ lapses
     async_remove_stale_entities(
         hass,
@@ -147,6 +154,8 @@ class RivianGearGuardCamera(RivianVehicleEntity, Camera):
         self._sessions: dict[str, tuple[ClientWebSocketResponse, str]] = {}
         # Browser candidates that arrive while the stream is still starting
         self._pending: dict[str, list[RTCIceCandidateInit]] = {}
+        # This vehicle's cameras, this one included, which share its one viewer
+        self.vehicle_cameras: list[RivianGearGuardCamera] = [self]
 
     @property
     def available(self) -> bool:
@@ -169,7 +178,7 @@ class RivianGearGuardCamera(RivianVehicleEntity, Camera):
         self, offer_sdp: str, session_id: str, send_message: WebRTCSendMessage
     ) -> None:
         """Start a live stream and pass the browser's offer to the vehicle."""
-        if self._sessions or self._pending:
+        if any(camera._sessions or camera._pending for camera in self.vehicle_cameras):
             raise HomeAssistantError(
                 translation_domain=DOMAIN, translation_key="live_stream_open"
             )
@@ -208,7 +217,12 @@ class RivianGearGuardCamera(RivianVehicleEntity, Camera):
                 raise HomeAssistantError(
                     translation_domain=DOMAIN,
                     translation_key="live_stream_unreachable",
-                    translation_placeholders={"error": str(err)},
+                    # not str(err), which has the endpoint's signed URL
+                    translation_placeholders={
+                        "error": f"{err.status} {err.message}"
+                        if isinstance(err, ClientResponseError)
+                        else type(err).__name__
+                    },
                 ) from err
             if session_id not in self._pending:
                 await socket.close()
@@ -233,6 +247,7 @@ class RivianGearGuardCamera(RivianVehicleEntity, Camera):
         send_message: WebRTCSendMessage,
     ) -> None:
         """Pass the vehicle's answer and ICE candidates to the browser."""
+        answered = False
         try:
             async for message in socket:
                 if message.type != WSMsgType.TEXT or not message.data:
@@ -247,6 +262,7 @@ class RivianGearGuardCamera(RivianVehicleEntity, Camera):
                         socket,
                         data.get("senderClientId", ""),
                     )
+                    answered = True
                     send_message(WebRTCAnswer(payload["sdp"]))
                 elif data.get("messageType") == "ICE_CANDIDATE":
                     send_message(
@@ -260,7 +276,14 @@ class RivianGearGuardCamera(RivianVehicleEntity, Camera):
                     )
         finally:
             _LOGGER.debug("Gear Guard signaling closed: %s", socket.close_code)
-            self._sessions.pop(session_id, None)
+            # still listed unless the viewer closed it
+            if self._sessions.pop(session_id, None) and not answered:
+                send_message(
+                    WebRTCError(
+                        "rivian_no_answer",
+                        "The vehicle closed the stream before answering",
+                    )
+                )
             await socket.close()
 
     async def async_on_webrtc_candidate(
@@ -286,8 +309,9 @@ class RivianGearGuardCamera(RivianVehicleEntity, Camera):
     async def async_will_remove_from_hass(self) -> None:
         """Close any open stream."""
         self._pending.clear()
-        # a copy, as a stream's relay removes its own session once closed
-        for socket, _ in list(self._sessions.values()):
-            await socket.close()
+        # cleared first, as the viewer is going away rather than the stream failing
+        sessions = list(self._sessions.values())
         self._sessions.clear()
+        for socket, _ in sessions:
+            await socket.close()
         await super().async_will_remove_from_hass()

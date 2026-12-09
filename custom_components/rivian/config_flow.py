@@ -79,6 +79,11 @@ SETTINGS_SCHEMA = vol.Schema(
         ): BooleanSelector(),
     }
 )
+_SETTINGS_DEFAULTS = {
+    key.schema: key.default()
+    for key in SETTINGS_SCHEMA.schema
+    if key.default is not vol.UNDEFINED
+}
 # Menu steps for one vehicle, followed by its ID
 STEP_ADD_KEY = "add_key_"
 STEP_PAIR_KEY = "pair_key_"
@@ -203,8 +208,9 @@ class RivianOptionsFlow(PairingFlowMixin, OptionsFlow):
                 for key, value in self.config_entry.options.items()
                 if key not in SETTINGS_SCHEMA.schema
             } | user_input
-            # forms have no back button, so submitting without changes goes back
-            if options == dict(self.config_entry.options):
+            # forms have no back button, so submitting without changes goes back;
+            # an unset setting is submitted as its default
+            if options == _SETTINGS_DEFAULTS | dict(self.config_entry.options):
                 return await self.async_step_init()
             return self.async_create_entry(data=options)
         return self.async_show_form(

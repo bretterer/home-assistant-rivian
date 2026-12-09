@@ -94,6 +94,7 @@ async def test_early_candidates_follow_the_offer() -> None:
     """Browser candidates sent while the stream starts reach the vehicle after the offer."""
     entity = object.__new__(camera.RivianGearGuardCamera)
     entity._camera, entity._sessions, entity._pending = "front", {}, {}
+    entity.vehicle_cameras = [entity]
     entity.entity_id = "camera.gear_guard_front"
     entity.hass = MagicMock()
     entity.hass.async_create_background_task.side_effect = lambda coro, _: coro.close()
@@ -169,12 +170,14 @@ class TranslatedError(Exception):
     def __init__(self, **kwargs: Any) -> None:
         super().__init__()
         self.translation_key = kwargs.get("translation_key")
+        self.translation_placeholders = kwargs.get("translation_placeholders")
 
 
 def entity_starting(start: Any) -> camera.RivianGearGuardCamera:
     """A front camera whose stream start runs `start`."""
     entity = object.__new__(camera.RivianGearGuardCamera)
     entity._camera, entity._sessions, entity._pending = "front", {}, {}
+    entity.vehicle_cameras = [entity]
     entity.entity_id = "camera.gear_guard_front"
     entity.hass = MagicMock()
     entity.hass.async_create_background_task.side_effect = lambda coro, _: coro.close()
@@ -239,6 +242,63 @@ async def test_failed_offer_closes_the_socket() -> None:
     assert err.value.translation_key == "live_stream_unreachable"
     socket.close.assert_awaited_once()
     assert not entity._sessions and not entity._pending
+
+
+async def test_one_viewer_per_vehicle() -> None:
+    """Another camera of a vehicle that's streaming is refused before it starts."""
+    rear = entity_starting(AsyncMock())
+    front = entity_starting(AsyncMock())
+    rear.vehicle_cameras = front.vehicle_cameras = [front, rear]
+    front._sessions["session"] = (MagicMock(), "")
+    with (
+        patch.object(camera, "HomeAssistantError", TranslatedError),
+        pytest.raises(TranslatedError) as err,
+    ):
+        await rear.async_handle_async_webrtc_offer("v=0", "other", MagicMock())
+    assert err.value.translation_key == "live_stream_open"
+    rear.coordinator.start_gear_guard_live_stream.assert_not_awaited()
+
+
+async def test_failed_connection_hides_the_signed_endpoint() -> None:
+    """The endpoint's signed URL isn't shown in the error."""
+    entity = entity_starting(
+        AsyncMock(return_value={"endpoint": "wss://kinesis/?X-Amz-Signature=secret"})
+    )
+    failure = camera.ClientResponseError(
+        MagicMock(real_url="wss://kinesis/?X-Amz-Signature=secret"),
+        (),
+        status=403,
+        message="Forbidden",
+    )
+    with (
+        patch.object(
+            camera,
+            "async_get_clientsession",
+            return_value=MagicMock(ws_connect=AsyncMock(side_effect=failure)),
+        ),
+        patch.object(camera, "HomeAssistantError", TranslatedError),
+        pytest.raises(TranslatedError) as err,
+    ):
+        await entity.async_handle_async_webrtc_offer("v=0", "session", MagicMock())
+    assert err.value.translation_placeholders == {"error": "403 Forbidden"}
+
+
+@pytest.mark.parametrize("viewer_closed", [False, True])
+async def test_signaling_closed_before_the_answer(viewer_closed: bool) -> None:
+    """The viewer is told the stream failed, unless it closed the stream itself."""
+    entity = object.__new__(camera.RivianGearGuardCamera)
+    entity._pending = {}
+    socket = MagicMock(close=AsyncMock())
+    socket.__aiter__.return_value = []
+    entity._sessions = {} if viewer_closed else {"session": (socket, "")}
+    send_message = MagicMock()
+
+    await entity._relay("session", socket, send_message)
+
+    if viewer_closed:
+        send_message.assert_not_called()
+    else:
+        assert isinstance(send_message.call_args.args[0], camera.WebRTCError)
 
 
 def test_available_when_parked_regardless_of_control_zones() -> None:

@@ -136,7 +136,12 @@ def _setup_mock_environment() -> None:
                 return (domain, service) in self.services
 
             def async_register(
-                self, domain: str, service: str, handler: Any, schema: Any = None
+                self,
+                domain: str,
+                service: str,
+                handler: Any,
+                schema: Any = None,
+                supports_response: Any = None,
             ) -> None:
                 self.services[(domain, service)] = handler
 

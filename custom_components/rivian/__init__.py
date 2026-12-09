@@ -429,7 +429,8 @@ async def _async_departure_schedules(
     DEPARTURE_EMPTY_LIST_HOLD. Returns None if no list arrived within
     DEPARTURE_SCHEDULES_WAIT, or subscribing failed.
     """
-    received: asyncio.Future[list[dict[str, Any]]] = (
+    # None once subscribing fails
+    received: asyncio.Future[list[dict[str, Any]] | None] = (
         asyncio.get_running_loop().create_future()
     )
     empty = asyncio.Event()
@@ -442,8 +443,13 @@ async def _async_departure_schedules(
         elif not schedules:
             empty.set()
 
+    def on_error(_data: dict[str, Any]) -> None:
+        # Rivian refused the subscription, so no list is coming
+        if not received.done():
+            received.set_result(None)
+
     unsubscribe = await client.subscribe_for_departure_schedules(
-        vehicle_id, on_schedules
+        vehicle_id, on_schedules, on_error=on_error
     )
     if not unsubscribe:
         return None
