@@ -415,6 +415,25 @@ async def test_rejected_hold_raised_at_once() -> None:
     assert coor.send_parallax_command.await_count == 1
 
 
+async def test_rejected_resend_keeps_the_hold_requested() -> None:
+    """A rejected resend leaves the first send, which may still start the hold."""
+    rejected = TranslatedError(translation_key="command_rejected")
+    coor = holding([FAILED, rejected], WAKES)
+    with pytest.raises(TranslatedError):
+        await coor.start_climate_hold()
+    assert coor.send_parallax_command.await_count == 2
+    assert coor.climate_hold_requested
+
+
+async def test_rejected_start_keeps_an_earlier_one_requested() -> None:
+    """A rejected start leaves an earlier start, which may still come on."""
+    coor = holding([TranslatedError(translation_key="command_rejected")], [])
+    coor._climate_hold_requested = True
+    with pytest.raises(TranslatedError):
+        await coor.start_climate_hold()
+    assert coor.climate_hold_requested
+
+
 async def test_hold_that_comes_on_returns_at_once() -> None:
     """Once the hold reads on, it's done without waiting out the start wait."""
     coor = holding([None], [*WAKES, {"climateHoldStatus": "on"}])

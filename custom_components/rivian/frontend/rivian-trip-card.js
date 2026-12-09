@@ -683,8 +683,13 @@ if (typeof customElements !== "undefined" && !customElements.get(CARD_TYPE)) {
           // The next stop opens the Next stop sensor, and the others the
           // Destination sensor, which lists every stop. The destination's flag
           // always opens the Destination sensor, even when it's also next.
+          // Looked up as it opens, as a marker is kept while only times change
           onOpen: () =>
-            this._openMoreInfo(marker.next && !marker.destination ? nextStop : undefined),
+            this._openMoreInfo(
+              marker.next && !marker.destination
+                ? this._relatedEntities().nextStop
+                : undefined
+            ),
         });
         this._routeHandles.push(
           engine.addMarker(element, marker.location, {

@@ -2061,10 +2061,14 @@ class VehicleCoordinator(RivianDataUpdateCoordinator[dict[str, Any]]):
         Without a known power state, the vehicle is taken as awake. It isn't
         sent again once the hold is turned off or started again.
         """
+        # An earlier start, not stopped since, may still come on
+        earlier = self._climate_hold_requested
         self._climate_hold_request += 1
         self._climate_hold_requested = True
         self._climate_hold_starts += 1
         request = self._climate_hold_request
+        # Set once a send may have reached the vehicle
+        sent: list[bool] = []
 
         def still_wanted() -> bool:
             # Checked just before each send, so a stop or newer start sent while
@@ -2072,18 +2076,21 @@ class VehicleCoordinator(RivianDataUpdateCoordinator[dict[str, Any]]):
             return request == self._climate_hold_request
 
         try:
-            await self._send_climate_hold(request, still_wanted)
+            await self._send_climate_hold(request, still_wanted, sent)
         except HomeAssistantError as err:
-            # Refused outright, so no hold is starting for a later stop to stop
+            # Refused outright, with nothing from this start or an earlier one
+            # that may come on, so there's no hold starting for a stop to stop
             if (
                 getattr(err, "translation_key", None) == "command_rejected"
                 and still_wanted()
+                and not sent
+                and not earlier
             ):
                 self._climate_hold_requested = False
             raise
 
     async def _send_climate_hold(
-        self, request: int, still_wanted: Callable[[], bool]
+        self, request: int, still_wanted: Callable[[], bool], sent: list[bool]
     ) -> None:
         """Send a climate hold start, and again if a waking vehicle lost it."""
         if self.get("powerState") != "sleep":
@@ -2138,6 +2145,9 @@ class VehicleCoordinator(RivianDataUpdateCoordinator[dict[str, Any]]):
                 if err.translation_key not in ("command_failed", "command_unconfirmed"):
                     raise
                 error = err
+            # Reached the vehicle, or may have, so a rejected resend doesn't
+            # mean nothing is starting
+            sent.append(True)
             if not still_wanted():
                 # Turned off or started again meanwhile, which takes over
                 return
