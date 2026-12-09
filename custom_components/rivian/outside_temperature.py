@@ -154,7 +154,8 @@ class RivianOutsideTemperatureEntity(RivianVehicleEntity, SensorEntity):
         """Look the temperature up again where the vehicle is now."""
         self._unsub_refresh = None
         self._async_maybe_look_up(refresh=True)
-        if not self._looking_up:
+        # A lookup schedules its own refresh, even one that finished at once
+        if not self._looking_up and self._unsub_refresh is None:
             # No location yet: check again later
             self._unsub_refresh = async_call_later(
                 self.hass, OUTSIDE_TEMPERATURE_REFRESH, self._async_refresh
@@ -185,9 +186,12 @@ class RivianOutsideTemperatureEntity(RivianVehicleEntity, SensorEntity):
         self._lookup_time = now
         self._lookup_location = location
         self._cancel_refresh()
-        self._lookup_task = self.hass.async_create_background_task(
+        task = self.hass.async_create_background_task(
             self._async_look_up(location), f"{self.entity_id} outside temperature"
         )
+        # Started eagerly, so a cached value can have finished it already
+        if not task.done():
+            self._lookup_task = task
 
     async def _async_look_up(self, location: tuple[float, float]) -> None:
         """Look the temperature up, then schedule the next refresh."""

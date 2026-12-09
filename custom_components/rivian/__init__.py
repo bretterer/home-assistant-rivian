@@ -337,7 +337,10 @@ async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
                 await _async_remove_preconditions(client, vehicle_id)
             except Exception:
                 _LOGGER.exception(
-                    "Unable to delete vehicle %s's precondition schedules", vehicle_id
+                    "Unable to delete vehicle %s's precondition schedules; delete any "
+                    "named %s in the Rivian app",
+                    vehicle_id,
+                    PRECONDITION_SCHEDULE_NAME,
                 )
 
         try:
@@ -484,6 +487,9 @@ async def async_remove_config_entry_device(
     hass: HomeAssistant, config_entry: RivianConfigEntry, device_entry: DeviceEntry
 ) -> bool:
     """Remove a config entry from a device."""
+    if not hasattr(config_entry, "runtime_data"):
+        # not loaded, so whether the device is still in use isn't known
+        return False
     data = config_entry.runtime_data
     vehicles = data.user_coordinator.get_vehicles().keys()
     wallboxes = {x["wallboxId"] for x in data.wallbox_coordinator.data}

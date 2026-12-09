@@ -55,7 +55,7 @@ class Harness:
         self.entity.entity_id = "sensor.truck_outside_temperature"
         self.entity.hass = MagicMock()
         self.entity.hass.async_create_background_task = lambda coro, name: (
-            self.tasks.append(coro)
+            self.tasks.append(coro) or MagicMock(done=MagicMock(return_value=False))
         )
 
     def move(self, location: tuple[float, float] | None) -> None:
@@ -173,6 +173,21 @@ async def test_refresh_looks_up_again(make: Any, clock: Clock) -> None:
     assert harness.requests == [START, START]
     assert harness.entity.native_value == 39.0
     assert len(harness.timers) == 2
+
+
+async def test_cached_refresh_keeps_one_timer(make: Any, clock: Clock) -> None:
+    """A lookup that finishes as it starts, from the cache, schedules one refresh."""
+    harness = await _added(make())
+
+    def eager(coro: Any, name: str) -> asyncio.Task[None]:
+        return asyncio.Task(coro, loop=asyncio.get_running_loop(), eager_start=True)
+
+    harness.entity.hass.async_create_background_task = eager
+    clock.advance(15)
+    harness.timers[-1][1](clock.now)
+    assert len(harness.timers) == 2
+    assert harness.entity._lookup_task is None
+    assert not harness.entity._looking_up
 
 
 async def test_refresh_without_location_checks_again(make: Any, clock: Clock) -> None:

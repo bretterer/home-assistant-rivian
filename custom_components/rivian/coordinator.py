@@ -1065,13 +1065,14 @@ class VehicleCoordinator(RivianDataUpdateCoordinator[dict[str, Any]]):
             # without the list, HA's current schedule can't be found to move, so
             # another would be created
             self._require_departure_schedules()
-            if self._departure_stale:
-                # one predating HA's own change could also create a second
-                async with self._departure_lock:
-                    await self._ensure_fresh_departure_schedules()
             # under the cleanup lock, so cleanup can't delete the schedule this
             # picks as current before it's moved
             async with self._precondition_cleanup_lock:
+                if self._departure_stale:
+                    # one predating HA's own change, or a cleanup's that didn't
+                    # confirm while this waited, could also create a second
+                    async with self._departure_lock:
+                        await self._ensure_fresh_departure_schedules()
                 # once the waits are over, so they don't shorten the lead
                 repeats_weekly, comfort = self._precondition_request(
                     lead_minutes, temperature
@@ -1958,9 +1959,17 @@ class VehicleCoordinator(RivianDataUpdateCoordinator[dict[str, Any]]):
         """
         self._climate_hold_request += 1
         request = self._climate_hold_request
+
+        def still_wanted() -> bool:
+            # Checked just before each send, so a stop or newer start sent while
+            # it subscribes to the command's state isn't overtaken
+            return request == self._climate_hold_request
+
         if self.get("powerState") != "sleep":
             await self.send_parallax_command(
-                SET_CLIMATE_HOLD_RVM, encode_climate_hold(True)
+                SET_CLIMATE_HOLD_RVM,
+                encode_climate_hold(True),
+                still_wanted=still_wanted,
             )
             return
         awake = asyncio.Event()
@@ -1999,13 +2008,18 @@ class VehicleCoordinator(RivianDataUpdateCoordinator[dict[str, Any]]):
             error: HomeAssistantError | None = None
             try:
                 await self.send_parallax_command(
-                    SET_CLIMATE_HOLD_RVM, encode_climate_hold(True)
+                    SET_CLIMATE_HOLD_RVM,
+                    encode_climate_hold(True),
+                    still_wanted=still_wanted,
                 )
             except HomeAssistantError as err:
                 # Only a sent command reaches, and wakes, the vehicle
                 if err.translation_key not in ("command_failed", "command_unconfirmed"):
                     raise
                 error = err
+            if not still_wanted():
+                # Turned off or started again meanwhile, which takes over
+                return
             result_in = True
             watch()
             try:
@@ -2038,11 +2052,7 @@ class VehicleCoordinator(RivianDataUpdateCoordinator[dict[str, Any]]):
             return
         _LOGGER.debug("Sending the climate hold again, now that the vehicle is awake")
         await self.send_parallax_command(
-            SET_CLIMATE_HOLD_RVM,
-            encode_climate_hold(True),
-            # checked again just before sending, so a stop sent while this
-            # subscribes isn't overtaken
-            still_wanted=lambda: request == self._climate_hold_request,
+            SET_CLIMATE_HOLD_RVM, encode_climate_hold(True), still_wanted=still_wanted
         )
 
     def cancel_climate_hold_resend(self) -> None:
