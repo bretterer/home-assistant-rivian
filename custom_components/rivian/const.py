@@ -1727,9 +1727,50 @@ PARALLAX_RVM_DEFAULTS: Final[dict[str, dict[str, Any]]] = {
     },
 }
 
+# Fields saved across restarts, and shown as assumed until the vehicle reports
+# them again. On subscribe, Parallax resends each topic's last message, which
+# for these topics can be an update of a few closures or locks, or an OTA
+# deployment without its progress, so the rest would otherwise be unknown until
+# they change.
+RESTORED_FIELDS: Final[frozenset[str]] = frozenset(
+    {
+        # body.closures.states
+        *DOOR_STATE_ENTITIES,
+        *CLOSURE_STATE_ENTITIES,
+        "chargePortState",
+        "windowFrontLeftClosed",
+        "windowFrontRightClosed",
+        "windowRearLeftClosed",
+        "windowRearRightClosed",
+        "windowRearClosed",
+        "closureChargePortDoorNextAction",
+        "closureFrunkNextAction",
+        "closureLiftgateNextAction",
+        "closureSideBinLeftNextAction",
+        "closureSideBinRightNextAction",
+        "closureTailgateNextAction",
+        "windowsNextAction",
+        # body.locks.states
+        *LOCK_STATE_ENTITIES,
+        "closureCenterConsoleLocked",
+        "closureChargePortLocked",
+        "closureGloveBoxLocked",
+        "closureTrunkSecurityLocked",
+        "gearGuardLocked",
+        # ota.deployment.state's progress
+        "otaCurrentStatus",
+        "otaDownloadProgress",
+        "otaInstallDuration",
+        "otaInstallProgress",
+        "otaInstallReady",
+        "otaStatus",
+    }
+)
+
 # Vehicle state fields Parallax doesn't provide, so they're requested from the
 # GraphQL vehicle state subscription. Every other field comes from Parallax,
-# which sends a snapshot of every topic on subscribe.
+# which sends a snapshot of every topic on subscribe (see RESTORED_FIELDS for
+# what it can leave out).
 VEHICLE_STATE_API_FIELDS: Final[set[str]] = {
     "activeDriverName",
     "otaInstallType",

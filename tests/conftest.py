@@ -697,6 +697,13 @@ def _setup_mock_environment() -> None:
                 self.async_load = AsyncMock(side_effect=self._mock_async_load)
                 self.async_save = AsyncMock(side_effect=self._mock_async_save)
                 self.async_remove = AsyncMock(side_effect=self._mock_async_remove)
+                self.async_delay_save = MagicMock(
+                    side_effect=self._mock_async_delay_save
+                )
+
+            def _mock_async_delay_save(self, data_func: Any, delay: float = 0) -> None:
+                # saved at once, so tests needn't wait
+                self._data = data_func()
 
             async def _mock_async_load(self) -> Any:
                 return self._data

@@ -26,12 +26,19 @@ async def test_vehicles_stop_before_the_client_closes() -> None:
     )
     entry = SimpleNamespace(
         entry_id="entry",
-        runtime_data=SimpleNamespace(api=api, vehicle_coordinators={"V": vehicle}),
+        runtime_data=SimpleNamespace(
+            api=api,
+            vehicle_coordinators={"V": vehicle},
+            saved_state=SimpleNamespace(
+                async_save=AsyncMock(side_effect=lambda: order.append("saved"))
+            ),
+        ),
     )
 
     assert await rivian.async_unload_entry(hass, entry)
 
-    assert order == ["vehicle", "api"]
+    # saved after the vehicles stop, so nothing they report is missed
+    assert order == ["vehicle", "saved", "api"]
 
 
 class _Client:
@@ -139,11 +146,14 @@ async def test_removal_deletes_precondition_schedules(
         }
     )
     hass, entry = _removal(monkeypatch, client)
+    remove_saved = AsyncMock()
+    monkeypatch.setattr(rivian, "async_remove_saved_state", remove_saved)
 
     await rivian.async_remove_entry(hass, entry)
 
     assert sorted(client.deleted) == ["S1", "S2"]
     assert client.closed
+    remove_saved.assert_awaited_once_with(hass, entry.entry_id)
 
 
 @pytest.mark.parametrize(
@@ -218,7 +228,9 @@ async def test_unload_stops_if_platforms_dont_unload() -> None:
     )
     entry = SimpleNamespace(
         entry_id="entry",
-        runtime_data=SimpleNamespace(api=api, vehicle_coordinators={"V": vehicle}),
+        runtime_data=SimpleNamespace(
+            api=api, vehicle_coordinators={"V": vehicle}, saved_state=None
+        ),
     )
 
     assert not await rivian.async_unload_entry(hass, entry)
@@ -245,7 +257,9 @@ async def test_one_vehicle_failing_to_stop_still_closes_the_client() -> None:
     entry = SimpleNamespace(
         entry_id="entry",
         runtime_data=SimpleNamespace(
-            api=api, vehicle_coordinators={"V1": failing, "V2": other}
+            api=api,
+            vehicle_coordinators={"V1": failing, "V2": other},
+            saved_state=None,
         ),
     )
 

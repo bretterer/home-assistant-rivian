@@ -62,6 +62,7 @@ from .pairing import (
     async_update_pair_issue,
     bond_poll_remaining,
 )
+from .saved_state import SavedVehicleState, async_remove_saved_state
 from .select import SELECTS
 from .services import async_setup_services
 from .switch import SWITCHES
@@ -140,6 +141,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: RivianConfigEntry) -> bo
             if vehicle_id in enrolled[1]:
                 vehicles[vehicle_id]["phone_identity_id"] = enrolled[1][vehicle_id]
 
+    saved_state = SavedVehicleState(hass, entry.entry_id)
+    await saved_state.async_load()
+
     vehicle_coordinators: dict[str, VehicleCoordinator] = {}
     for vehicle_id in vehicles:
         coor = VehicleCoordinator(
@@ -149,6 +153,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: RivianConfigEntry) -> bo
             vehicle_id=vehicle_id,
             model=vehicles[vehicle_id]["model"],
             supported_features=vehicles[vehicle_id].get("supported_features"),
+            saved_state=saved_state,
         )
         # Without data when subscribing failed, until a retry succeeds
         await coor.async_config_entry_first_refresh()
@@ -215,6 +220,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: RivianConfigEntry) -> bo
         user_coordinator=coordinator,
         vehicle_coordinators=vehicle_coordinators,
         wallbox_coordinator=wallbox_coordinator,
+        saved_state=saved_state,
     )
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
@@ -349,6 +355,9 @@ async def async_unload_entry(hass: HomeAssistant, entry: RivianConfigEntry) -> b
         except Exception:
             # the others still stop, and the client still closes
             _LOGGER.exception("Error stopping vehicle %s", coordinator.vehicle_id)
+    if data.saved_state:
+        # now, so a reload reads what was last reported
+        await data.saved_state.async_save()
     await data.api.close()
     return True
 
@@ -360,6 +369,7 @@ async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
     the integration is gone, so they'd precondition again every week, then
     disenrolls the phone.
     """
+    await async_remove_saved_state(hass, entry.entry_id)
     client = get_rivian_api_from_entry(hass, entry)
     coordinator = UserCoordinator(
         hass=hass, config_entry=entry, client=client, include_phones=True

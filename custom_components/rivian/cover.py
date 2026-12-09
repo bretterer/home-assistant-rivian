@@ -39,6 +39,7 @@ COVERS: Final[dict[str | None, tuple[RivianCoverEntityDescription, ...]]] = {
             is_closed=lambda coor: coor.get("closureFrunkClosed") != "open",
             is_opening=lambda coor: coor.get("closureFrunkNextAction") == "opening",
             is_closing=lambda coor: coor.get("closureFrunkNextAction") == "closing",
+            state_fields=("closureFrunkClosed", "closureFrunkNextAction"),
             close_cover=lambda coor: coor.send_vehicle_command(
                 command=VehicleCommand.CLOSE_FRUNK
             ),
@@ -58,6 +59,7 @@ COVERS: Final[dict[str | None, tuple[RivianCoverEntityDescription, ...]]] = {
             # Not "moving", which doesn't say which way
             is_opening=lambda coor: coor.get("windowsNextAction") == "opening",
             is_closing=lambda coor: coor.get("windowsNextAction") == "closing",
+            state_fields=(*WINDOWS, "windowsNextAction"),
             close_cover=lambda coor: coor.send_vehicle_command(
                 command=VehicleCommand.CLOSE_ALL_WINDOWS
             ),
@@ -83,6 +85,7 @@ COVERS: Final[dict[str | None, tuple[RivianCoverEntityDescription, ...]]] = {
             can_close=lambda coor: (
                 coor.get("closureChargePortDoorNextAction") != "close_not_available"
             ),
+            state_fields=("chargePortState", "closureChargePortDoorNextAction"),
             close_cover=lambda coor: coor.send_vehicle_command(
                 command=VehicleCommand.CLOSE_CHARGE_PORT_DOOR
             ),
@@ -105,6 +108,7 @@ COVERS: Final[dict[str | None, tuple[RivianCoverEntityDescription, ...]]] = {
                 coor.get("closureLiftgateNextAction")
                 in ("closing", "closing_pause_not_allowed")
             ),
+            state_fields=("closureLiftgateClosed", "closureLiftgateNextAction"),
             close_cover=lambda coor: coor.send_vehicle_command(
                 command=VehicleCommand.CLOSE_LIFTGATE
             ),
@@ -119,6 +123,7 @@ COVERS: Final[dict[str | None, tuple[RivianCoverEntityDescription, ...]]] = {
             device_class=CoverDeviceClass.DOOR,
             translation_key="tonneau",
             is_closed=lambda coor: coor.get("closureTonneauClosed") != "open",
+            state_fields=("closureTonneauClosed",),
             close_cover=lambda coor: coor.send_vehicle_command(
                 command=VehicleCommand.CLOSE_TONNEAU_COVER
             ),

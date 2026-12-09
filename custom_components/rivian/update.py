@@ -54,6 +54,8 @@ class RivianUpdateEntity(RivianVehicleEntity, UpdateEntity):
 
     _attr_auto_update = True
     _attr_supported_features = Feature.PROGRESS | Feature.RELEASE_NOTES
+    # The versions are always reported; whether one's installing may be assumed
+    _state_fields = ("otaStatus", "otaInstallProgress")
 
     _rivian_software_url: str
 
