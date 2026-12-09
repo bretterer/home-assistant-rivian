@@ -126,6 +126,19 @@ DEPARTURE_EMPTY_LIST_HOLD = 5
 PRECONDITION_CLEANUP_GRACE_SECONDS = 2 * 60
 # How soon cleanup runs again after a deletion failed
 PRECONDITION_RETRY_SECONDS = 5 * 60
+# Tire pressures (bar) reported by Parallax. Now and then all four come as
+# 6.38 bar, marked valid (#399): the "not available" fill value (0xFF in
+# 0.025 bar steps), far above what any R1 or R2 tire runs at. A pressure over
+# MAX_PLAUSIBLE_TIRE_PRESSURE is dropped, keeping the previous one
+TIRE_PRESSURE_FIELDS = frozenset(
+    {
+        "tirePressureFrontLeft",
+        "tirePressureFrontRight",
+        "tirePressureRearLeft",
+        "tirePressureRearRight",
+    }
+)
+MAX_PLAUSIBLE_TIRE_PRESSURE = 6
 # Max age of a navigation location fix to use (trip_progress resends its last
 # fix long after navigation ends)
 NAVIGATION_FIX_MAX_AGE = timedelta(minutes=5)
@@ -1527,6 +1540,14 @@ class VehicleCoordinator(RivianDataUpdateCoordinator[dict[str, Any]]):
                 str(value).lower() in INVALID_SENSOR_STATES
                 and not (value == "undefined" and k in PARALLAX_UNDEFINED_IS_VALID)
             ):
+                continue
+            if k in TIRE_PRESSURE_FIELDS and value > MAX_PLAUSIBLE_TIRE_PRESSURE:
+                _LOGGER.debug(
+                    "Vehicle %s %s of %s bar ignored as impossible",
+                    self.vehicle_id,
+                    k,
+                    value,
+                )
                 continue
             if k == "gnssLocation":
                 if current.get(k) != value:
