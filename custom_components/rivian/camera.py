@@ -286,7 +286,8 @@ class RivianGearGuardCamera(RivianVehicleEntity, Camera):
     async def async_will_remove_from_hass(self) -> None:
         """Close any open stream."""
         self._pending.clear()
-        for socket, _ in self._sessions.values():
+        # a copy, as a stream's relay removes its own session once closed
+        for socket, _ in list(self._sessions.values()):
             await socket.close()
         self._sessions.clear()
         await super().async_will_remove_from_hass()

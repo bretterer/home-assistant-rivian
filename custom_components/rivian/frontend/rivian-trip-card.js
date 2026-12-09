@@ -145,6 +145,28 @@ export function buildRouteLayer(encoded, color) {
 }
 
 /**
+ * Time format options for arrival times that follow the user's Home Assistant
+ * settings: its 12 or 24 hour format, and the server's time zone if chosen.
+ */
+export function timeFormatOptions(locale, serverTimeZone) {
+  const options = { hour: "numeric", minute: "2-digit" };
+  const format = locale?.time_format;
+  if (format === "12" || format === "24") {
+    options.hour12 = format === "12";
+  } else if (format === "system") {
+    const { hourCycle } = new Intl.DateTimeFormat(undefined, {
+      hour: "numeric",
+    }).resolvedOptions();
+    options.hour12 = hourCycle === "h11" || hourCycle === "h12";
+  }
+  // "language" (the default) leaves the hour format to the language
+  if (locale?.time_zone === "server" && serverTimeZone) {
+    options.timeZone = serverTimeZone;
+  }
+  return options;
+}
+
+/**
  * The stops' markers, numbered in trip order, each with its name and arrival
  * time. The next stop (flagged by the Destination sensor) stands out, and the
  * final stop is the destination, marked with a flag rather than its number.
@@ -518,7 +540,17 @@ if (typeof customElements !== "undefined" && !customElements.get(CARD_TYPE)) {
       const stops = destination.attributes.stops ?? [];
       const entitiesKey = entities.join(",");
       // Numbered stops only show the stops; the fallback path also times its points
-      const timingKey = JSON.stringify(numbered ? stops : [tripStart, arrival, stops]);
+      // with the time settings, so stops are relabeled when they change
+      const { locale, config } = this._hass;
+      const timeSettings = [
+        locale?.language,
+        locale?.time_format,
+        locale?.time_zone,
+        config?.time_zone,
+      ];
+      const timingKey = JSON.stringify(
+        numbered ? [timeSettings, stops] : [tripStart, arrival, stops]
+      );
       const viewChanged = route !== this._routeKey || entitiesKey !== this._entitiesKey;
       const engineChanged = numbered && this._map._engine !== this._routeEngine;
       if (route && !this._map._engine && this.isConnected) this._retryForEngine();
@@ -599,6 +631,7 @@ if (typeof customElements !== "undefined" && !customElements.get(CARD_TYPE)) {
       const chargingColor =
         style?.getPropertyValue("--success-color").trim() || "#43a047";
       const language = this._hass.locale?.language;
+      const timeOptions = timeFormatOptions(this._hass.locale, this._hass.config?.time_zone);
       const layer = buildRouteLayer(route, color);
       // Drawn for this engine even when there's no usable route, so it isn't
       // redrawn on every state update
@@ -607,7 +640,7 @@ if (typeof customElements !== "undefined" && !customElements.get(CARD_TYPE)) {
       this._routeHandles = [engine.addPath(layer)];
       const markers = stopMarkers(stops, {
         formatTime: (date) =>
-          date.toLocaleTimeString(language, { hour: "numeric", minute: "2-digit" }),
+          date.toLocaleTimeString(language, timeOptions),
       });
       // The next stop is placed last, on top of any stops it overlaps
       const ordered = [...markers.filter((m) => !m.next), ...markers.filter((m) => m.next)];
