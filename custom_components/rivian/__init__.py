@@ -245,6 +245,18 @@ def _async_stop_unconfirmed_polling(
 
     The repair issue goes back to asking to pair, as the bond may not have taken.
     """
+    if remaining := bond_poll_remaining(hass, drivers.vehicle_id):
+        # Paired again since, so keep checking often until that bond's time is up
+        entry.async_on_unload(
+            async_call_later(
+                hass,
+                remaining,
+                partial(
+                    _async_stop_unconfirmed_polling, hass, entry, drivers, vehicle_name
+                ),
+            )
+        )
+        return
     _LOGGER.debug("Rivian still doesn't show the key as paired, checking less often")
     async_forget_bond(hass, drivers.vehicle_id)
     drivers.async_set_poll_interval(None)

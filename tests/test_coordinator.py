@@ -82,6 +82,45 @@ async def test_unreadable_response_is_an_unknown_outcome(
     assert err.value.translation_key == "schedule_unconfirmed"
 
 
+@pytest.mark.parametrize("success", [True, False])
+async def test_empty_list_expected_once_the_last_delete_is_accepted(
+    monkeypatch: pytest.MonkeyPatch, success: bool
+) -> None:
+    """While the delete is pending, an empty list may be one that comes and goes."""
+    monkeypatch.setattr(coordinator_module, "HomeAssistantError", _TranslatedError)
+    coordinator = _schedule_coordinator()
+    coordinator._departure_lock = asyncio.Lock()
+    coordinator._departure_schedules = [{"id": "S1"}]
+    coordinator._departure_refreshed = asyncio.Event()
+    coordinator._ensure_fresh_departure_schedules = AsyncMock()
+    expected: list[bool] = []
+
+    async def request() -> MagicMock:
+        expected.append(coordinator._expect_empty_schedules)
+        return MagicMock(
+            json=AsyncMock(
+                return_value={"data": {"deleteDepartureSchedule": {"success": success}}}
+            )
+        )
+
+    async def refresh(**_kwargs: Any) -> None:
+        expected.append(coordinator._expect_empty_schedules)
+        coordinator._departure_refreshed.set()
+
+    coordinator.api = MagicMock()
+    coordinator.api.delete_departure_schedule = lambda *_args: request()
+    coordinator._subscribe_departure_schedules = refresh
+
+    if success:
+        await coordinator.delete_departure_schedule("S1")
+    else:
+        with pytest.raises(_TranslatedError):
+            await coordinator.delete_departure_schedule("S1")
+    # held while pending; expected for the refresh only once Rivian accepted it
+    assert expected == ([False, True] if success else [False])
+    assert not coordinator._expect_empty_schedules
+
+
 @pytest.mark.parametrize("action", ["update", "delete"])
 async def test_schedule_changes_need_the_list(
     monkeypatch: pytest.MonkeyPatch, action: str

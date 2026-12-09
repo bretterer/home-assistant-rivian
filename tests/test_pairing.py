@@ -401,11 +401,32 @@ def test_stop_unconfirmed_polling(monkeypatch: pytest.MonkeyPatch) -> None:
     hass = SimpleNamespace(data={})
     entry = SimpleNamespace(entry_id="entry")
     pairing.async_mark_bonded(hass, "vehicle")
+    hass.data[pairing.DATA_BONDED]["vehicle"] -= pairing.UNCONFIRMED_POLL_DURATION
     drivers = MagicMock(vehicle_id="vehicle")
     integration._async_stop_unconfirmed_polling(hass, entry, drivers, "R1T", None)
     drivers.async_set_poll_interval.assert_called_once_with(None)
     assert pairing.bond_poll_remaining(hass, "vehicle") == 0
     update_issue.assert_called_once_with(hass, entry, "vehicle", "R1T", True)
+
+
+def test_newer_bond_keeps_unconfirmed_polling(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Paired again before the window ended: checked often until the new one's end."""
+    from custom_components import rivian as integration
+
+    update_issue = MagicMock()
+    monkeypatch.setattr(integration, "async_update_pair_issue", update_issue)
+    call_later = MagicMock()
+    monkeypatch.setattr(integration, "async_call_later", call_later)
+    hass = SimpleNamespace(data={})
+    entry = MagicMock()
+    pairing.async_mark_bonded(hass, "vehicle")
+    drivers = MagicMock(vehicle_id="vehicle")
+    integration._async_stop_unconfirmed_polling(hass, entry, drivers, "R1T", None)
+    drivers.async_set_poll_interval.assert_not_called()
+    update_issue.assert_not_called()
+    assert pairing.bond_poll_remaining(hass, "vehicle") > 0
+    assert call_later.call_args.args[1] > pairing.UNCONFIRMED_POLL_DURATION - 5
+    entry.async_on_unload.assert_called_once_with(call_later.return_value)
 
 
 @pytest.mark.parametrize(

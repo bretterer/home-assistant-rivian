@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import time
 from typing import Any, Final
 
+from aiohttp import ClientError
 from rivian.exceptions import RivianApiException
 from rivian.utils import place_url
 import voluptuous as vol
@@ -448,6 +449,13 @@ def async_setup_services(hass: HomeAssistant) -> None:
                 coordinator.vehicle_id, location
             )
             data = (await response.json()).get("data") or {}
+        except (ClientError, ValueError) as err:
+            # Such as an error page instead of JSON: Rivian may still have sent it
+            raise HomeAssistantError(
+                translation_domain=DOMAIN,
+                translation_key="location_failed",
+                translation_placeholders={"error": type(err).__name__},
+            ) from err
         except RivianApiException as err:
             raise HomeAssistantError(
                 translation_domain=DOMAIN,
