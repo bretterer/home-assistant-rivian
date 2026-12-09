@@ -21,6 +21,7 @@ from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from .coordinator import RivianConfigEntry, VehicleCoordinator
 from .entity import RivianVehicleEntity
+from .helpers import has_vehicle_control
 
 INSTALLING_STATUS = ("install_countdown", "awaiting_install", "installing")
 READY_FOR_INSTALL = ("ready_to_install", "scheduled_to_install")
@@ -65,7 +66,7 @@ class RivianUpdateEntity(RivianVehicleEntity, UpdateEntity):
     ) -> None:
         """Construct a Rivian vehicle update entity."""
         super().__init__(coordinator, config_entry, description, vehicle)
-        self.can_install = vehicle.get("phone_identity_id") is not None
+        self.can_install = has_vehicle_control(vehicle)
         # A setting while it can install updates, otherwise read-only information
         self._attr_entity_category = (
             EntityCategory.CONFIG if self.can_install else EntityCategory.DIAGNOSTIC

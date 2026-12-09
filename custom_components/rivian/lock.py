@@ -15,6 +15,7 @@ from .const import LOCK_STATE_ENTITIES
 from .coordinator import RivianConfigEntry
 from .data_classes import RivianLockEntityDescription
 from .entity import RivianVehicleControlEntity
+from .helpers import has_vehicle_control
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -48,7 +49,7 @@ async def async_setup_entry(
     entities = [
         RivianLockEntity(coordinators[vehicle_id], entry, description, vehicle)
         for vehicle_id, vehicle in vehicles.items()
-        if vehicle.get("phone_identity_id")
+        if has_vehicle_control(vehicle)
         for description in LOCKS
     ]
     async_add_entities(entities)

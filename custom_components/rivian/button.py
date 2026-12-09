@@ -2,32 +2,19 @@
 
 from __future__ import annotations
 
-import asyncio
 import logging
-import platform
 from typing import Final
-from uuid import UUID
 
-from bleak import BLEDevice
-from home_assistant_bluetooth import BluetoothServiceInfoBleak
 from rivian import VehicleCommand
-import rivian.ble as rivian_ble
 
-from homeassistant.components import bluetooth
-from homeassistant.components.bluetooth import BluetoothScanningMode
-from homeassistant.components.button import (
-    DOMAIN as BUTTON_DOMAIN,
-    ButtonEntity,
-    ButtonEntityDescription,
-)
-from homeassistant.const import EntityCategory
-from homeassistant.core import HomeAssistant, HomeAssistantError
+from homeassistant.components.button import DOMAIN as BUTTON_DOMAIN, ButtonEntity
+from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from .coordinator import RivianConfigEntry
 from .data_classes import RivianButtonEntityDescription
 from .entity import RivianVehicleControlEntity, RivianVehicleEntity
-from .helpers import async_remove_stale_entities
+from .helpers import async_remove_stale_entities, has_vehicle_control
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -74,6 +61,9 @@ BUTTONS: Final[dict[str | None, tuple[RivianButtonEntityDescription, ...]]] = {
 }
 
 
+# the removed Pair button's key
+PAIR_BUTTON_KEY: Final = "pair"
+
 PRECONDITION_BUTTON: Final[RivianButtonEntityDescription] = (
     RivianButtonEntityDescription(
         key="precondition_cabin",
@@ -95,29 +85,17 @@ async def async_setup_entry(
     entities = [
         RivianButtonEntity(coordinators[vehicle_id], entry, description, vehicle)
         for vehicle_id, vehicle in vehicles.items()
-        if vehicle.get("phone_identity_id")
+        if has_vehicle_control(vehicle)
         for feature, descriptions in BUTTONS.items()
         if feature is None or feature in (vehicle.get("supported_features", []))
         for description in descriptions
     ]
-    entities.extend(
-        RivianPairPhoneButtonEntity(
-            coordinators[vehicle_id],
-            entry,
-            ButtonEntityDescription(
-                key="pair",
-                translation_key="pair",
-                entity_category=EntityCategory.CONFIG,
-            ),
-            vehicle,
-        )
-        for vehicle_id, vehicle in vehicles.items()
-        if (
-            device := coordinators[vehicle_id].drivers_coordinator.get_device_details(
-                vehicle.get("phone_identity_id")
-            )
-        )
-        and not device["isPaired"]
+    # pairing moved to the options flow and a repair issue
+    async_remove_stale_entities(
+        hass,
+        BUTTON_DOMAIN,
+        (f"{vehicle['vin']}-{PAIR_BUTTON_KEY}" for vehicle in vehicles.values()),
+        (),
     )
     precondition_buttons = [
         RivianPreconditionButtonEntity(
@@ -157,104 +135,6 @@ class RivianButtonEntity(RivianVehicleControlEntity, ButtonEntity):
     async def async_press(self) -> None:
         """Press the button."""
         await self.entity_description.press_fn(self.coordinator)
-
-
-class RivianPairPhoneButtonEntity(RivianVehicleControlEntity, ButtonEntity):
-    """Representation of a Rivian pair phone button entity."""
-
-    _pairing: bool = False
-
-    async def async_press(self) -> None:
-        """Press the button."""
-        if self._pairing:
-            raise HomeAssistantError(
-                "Either a pairing process is currently under way or pairing is already complete. Please try again later"
-            )
-
-        self._pairing = True
-
-        data = self.coordinator.config_entry.runtime_data
-        vehicle = data.vehicles[self.coordinator.vehicle_id]
-        phone_info = data.user_coordinator.get_enrolled_phone_data(
-            self._config_entry.options.get("public_key")
-        )
-
-        rivian_phone_keys = set()
-
-        def _process_more_advertisements(
-            service_info: BluetoothServiceInfoBleak,
-        ) -> bool:
-            if service_info.address in rivian_phone_keys:
-                return False
-            _LOGGER.debug("Found %s (RSSI: %s)", service_info.device, service_info.rssi)
-            rivian_phone_keys.add(service_info.address)
-            return True
-
-        async def _find_phone_key() -> tuple[BLEDevice, bool] | None:
-            _LOGGER.debug("Searching for %s", rivian_ble.DEVICE_LOCAL_NAME)
-            try:
-                service_info = await bluetooth.async_process_advertisements(
-                    self.hass,
-                    _process_more_advertisements,
-                    {"local_name": rivian_ble.DEVICE_LOCAL_NAME, "connectable": True},
-                    BluetoothScanningMode.ACTIVE,
-                    30,
-                )
-                return (
-                    service_info.device,
-                    str(UUID(vehicle["vas_id"])) in service_info.service_uuids,
-                )
-            except Exception as ex:  # noqa: BLE001
-                _LOGGER.error(
-                    "%s not found%s",
-                    rivian_ble.DEVICE_LOCAL_NAME,
-                    ("" if isinstance(ex, asyncio.TimeoutError) else f": {ex}"),
-                )
-                return None
-
-        while search_result := await _find_phone_key():
-            if platform.system() == "Linux":
-                _LOGGER.debug("Making sure BT controller can be paired")
-                # TODO: find out how BT proxy presents itself to avoid invalid warnings
-                if not await rivian_ble.set_bluez_pairable(search_result[0]):
-                    _LOGGER.warning(
-                        "Couldn't set BT controller to pairable, phone pairing may fail"
-                    )
-            if await rivian_ble.pair_phone(
-                search_result[0],
-                phone_info[0],
-                vehicle["vas_id"],
-                vehicle["public_key"],
-                self._config_entry.options.get("private_key"),
-            ):
-                _LOGGER.debug("Querying API to validate vehicle pairing was successful")
-                await asyncio.sleep(10)
-                await (coor := self.coordinator.drivers_coordinator).async_refresh()
-                if (
-                    device := coor.get_device_details(phone_info[1].get(vehicle["id"]))
-                ) and device["isPaired"]:
-                    _LOGGER.debug("Success, pairing is now complete")
-                    self._available = False
-                    self.async_write_ha_state()
-                    return
-                _LOGGER.warning(
-                    "Unable to validate pairing was successful. "
-                    "If the vehicle shows that your phone key is ready, then vehicle controls will be enabled shortly. "
-                    "You may also manually reload the integration to force a refresh. "
-                    "Otherwise, you will need to try the pairing process again."
-                )
-                self._pairing = False
-                return
-            if search_result[1]:
-                # we found the appropriate key but pairing didn't work, so no need to continue
-                break
-
-        _LOGGER.debug("Unable to complete pairing")
-        self._pairing = False
-
-    def _handle_driver_update(self) -> None:
-        """Handle driver update."""
-        # This is purposefully blank to keep from disabling the entity pending BLE pairing
 
 
 class RivianPreconditionButtonEntity(RivianVehicleEntity, ButtonEntity):
