@@ -4,12 +4,22 @@ from __future__ import annotations
 
 import asyncio
 from datetime import UTC, datetime
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from custom_components.rivian import button, const, coordinator, cover, lock, update
+from custom_components import rivian
+from custom_components.rivian import (
+    button,
+    const,
+    coordinator,
+    cover,
+    diagnostics,
+    lock,
+    update,
+)
 from custom_components.rivian.binary_sensor import RivianBinarySensorEntity
 from custom_components.rivian.saved_state import SavedVehicleState
 
@@ -236,3 +246,47 @@ def test_departed_vehicles_are_forgotten(saved: SavedVehicleState) -> None:
     saved.async_keep_only(["other-vehicle"])
     assert saved.get("V") == {}
     assert saved._store._data == {}
+
+
+def test_removing_a_departed_vehicle_forgets_it(saved: SavedVehicleState) -> None:
+    """Its saved state goes with its device; a current vehicle's is kept."""
+    entry = SimpleNamespace(
+        runtime_data=SimpleNamespace(
+            user_coordinator=SimpleNamespace(get_vehicles=lambda: {"W": {}}),
+            wallbox_coordinator=SimpleNamespace(data=[]),
+            saved_state=saved,
+        )
+    )
+
+    def remove(vehicle_id: str) -> bool:
+        device = SimpleNamespace(identifiers={(const.DOMAIN, vehicle_id)})
+        return asyncio.run(
+            rivian.async_remove_config_entry_device(MagicMock(), entry, device)
+        )
+
+    saved.async_update("W", {"doorFrontLeftClosed": {"value": "closed"}})
+    assert not remove("W")
+    assert saved.get("W")
+    assert remove("V")
+    assert saved.get("V") == {}
+
+
+def test_diagnostics_show_assumed_fields(saved: SavedVehicleState) -> None:
+    """The download says which values were saved before the restart."""
+    coor = make_coordinator(saved)
+    coor._restore_saved_fields()
+    coor.charging_coordinator = SimpleNamespace(data={})
+    coor.drivers_coordinator = SimpleNamespace(data={})
+    entry = SimpleNamespace(
+        runtime_data=SimpleNamespace(
+            user_coordinator=SimpleNamespace(data={}),
+            vehicle_coordinators={"V": coor},
+            wallbox_coordinator=SimpleNamespace(data=[]),
+        )
+    )
+
+    data = asyncio.run(diagnostics.async_get_config_entry_diagnostics(None, entry))
+
+    assert data["assumed_fields"] == [
+        ["chargePortState", "closureFrunkClosed", "doorFrontLeftClosed"]
+    ]

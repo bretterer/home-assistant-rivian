@@ -145,6 +145,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: RivianConfigEntry) -> bo
     await saved_state.async_load()
     # vehicles no longer on the account
     saved_state.async_keep_only(vehicles)
+    # Saved now, rather than after the delay, when unloading or if setup fails
+    # from here, so a pending save can't recreate the file once it's removed
+    entry.async_on_unload(saved_state.async_save)
 
     vehicle_coordinators: dict[str, VehicleCoordinator] = {}
     for vehicle_id in vehicles:
@@ -357,15 +360,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: RivianConfigEntry) -> b
         except Exception:
             # the others still stop, and the client still closes
             _LOGGER.exception("Error stopping vehicle %s", coordinator.vehicle_id)
-    try:
-        if data.saved_state:
-            # now, so a reload reads what was last reported
-            await data.saved_state.async_save()
-    except Exception:
-        _LOGGER.exception("Error saving the vehicle state")
-    finally:
-        # even if saving failed or was cancelled
-        await data.api.close()
+    await data.api.close()
     return True
 
 
@@ -577,8 +572,14 @@ async def async_remove_config_entry_device(
     vehicles = data.user_coordinator.get_vehicles().keys()
     wallboxes = {x["wallboxId"] for x in data.wallbox_coordinator.data}
 
-    return not any(
-        identifier
+    ids = {
+        identifier[1]
         for identifier in device_entry.identifiers
-        if identifier[0] == DOMAIN and identifier[1] in vehicles | wallboxes
-    )
+        if identifier[0] == DOMAIN
+    }
+    if ids & (vehicles | wallboxes):
+        return False
+    if data.saved_state:
+        # a vehicle no longer on the account
+        data.saved_state.async_forget(ids)
+    return True

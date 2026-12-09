@@ -26,66 +26,12 @@ async def test_vehicles_stop_before_the_client_closes() -> None:
     )
     entry = SimpleNamespace(
         entry_id="entry",
-        runtime_data=SimpleNamespace(
-            api=api,
-            vehicle_coordinators={"V": vehicle},
-            saved_state=SimpleNamespace(
-                async_save=AsyncMock(side_effect=lambda: order.append("saved"))
-            ),
-        ),
+        runtime_data=SimpleNamespace(api=api, vehicle_coordinators={"V": vehicle}),
     )
 
     assert await rivian.async_unload_entry(hass, entry)
 
-    # saved after the vehicles stop, so nothing they report is missed
-    assert order == ["vehicle", "saved", "api"]
-
-
-async def test_client_closes_if_saving_fails() -> None:
-    """The last-known state not being saved doesn't leave the client open."""
-    api = SimpleNamespace(close=AsyncMock())
-    hass = SimpleNamespace(
-        config_entries=SimpleNamespace(
-            async_unload_platforms=AsyncMock(return_value=True)
-        )
-    )
-    entry = SimpleNamespace(
-        entry_id="entry",
-        runtime_data=SimpleNamespace(
-            api=api,
-            vehicle_coordinators={},
-            saved_state=SimpleNamespace(async_save=AsyncMock(side_effect=OSError)),
-        ),
-    )
-
-    assert await rivian.async_unload_entry(hass, entry)
-
-    api.close.assert_awaited_once()
-
-
-async def test_client_closes_if_saving_is_cancelled() -> None:
-    """Cancelled during the last save, the unload still closes the client."""
-    api = SimpleNamespace(close=AsyncMock())
-    hass = SimpleNamespace(
-        config_entries=SimpleNamespace(
-            async_unload_platforms=AsyncMock(return_value=True)
-        )
-    )
-    entry = SimpleNamespace(
-        entry_id="entry",
-        runtime_data=SimpleNamespace(
-            api=api,
-            vehicle_coordinators={},
-            saved_state=SimpleNamespace(
-                async_save=AsyncMock(side_effect=asyncio.CancelledError)
-            ),
-        ),
-    )
-
-    with pytest.raises(asyncio.CancelledError):
-        await rivian.async_unload_entry(hass, entry)
-
-    api.close.assert_awaited_once()
+    assert order == ["vehicle", "api"]
 
 
 class _Client:
@@ -314,9 +260,7 @@ async def test_unload_stops_if_platforms_dont_unload() -> None:
     )
     entry = SimpleNamespace(
         entry_id="entry",
-        runtime_data=SimpleNamespace(
-            api=api, vehicle_coordinators={"V": vehicle}, saved_state=None
-        ),
+        runtime_data=SimpleNamespace(api=api, vehicle_coordinators={"V": vehicle}),
     )
 
     assert not await rivian.async_unload_entry(hass, entry)
@@ -343,9 +287,7 @@ async def test_one_vehicle_failing_to_stop_still_closes_the_client() -> None:
     entry = SimpleNamespace(
         entry_id="entry",
         runtime_data=SimpleNamespace(
-            api=api,
-            vehicle_coordinators={"V1": failing, "V2": other},
-            saved_state=None,
+            api=api, vehicle_coordinators={"V1": failing, "V2": other}
         ),
     )
 
