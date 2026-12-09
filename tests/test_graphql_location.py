@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from datetime import UTC, datetime, timedelta
+import re
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -699,5 +700,7 @@ def test_position_fixes_are_logged_without_coordinates(
     )
     assert "-3.0 s from the shown GraphQL fix" in lines[2]
     assert "-85 m along its heading" in lines[2]
-    # (the other debug lines are redacted by Home Assistant, stubbed out here)
+    # (the other debug lines are redacted by Home Assistant, stubbed out here).
+    # Without the time since each fix, which counts up to now and can read 40.2
+    lines = [re.sub(r"received [\d.]+ s later", "", line) for line in lines]
     assert not any("40.2" in line or "111.8" in line for line in lines)

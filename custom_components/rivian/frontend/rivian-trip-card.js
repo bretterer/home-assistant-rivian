@@ -420,6 +420,8 @@ if (typeof customElements !== "undefined" && !customElements.get(CARD_TYPE)) {
       this._timingKey = undefined;
       this._engineRetries = 0;
       this._render();
+      // a mounted card's config can change without hass being set again
+      this._update();
     }
 
     set hass(hass) {

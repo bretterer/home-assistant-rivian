@@ -121,6 +121,11 @@ DEPARTURE_REFRESH_TIMEOUT = 10
 # How long an empty schedule list after schedules is held back, as Rivian can send
 # one just before the full list; it's used if no other list arrives by then
 DEPARTURE_EMPTY_LIST_HOLD = 5
+# A failed departure schedule feed is subscribed to again after this many seconds,
+# doubling up to the most. Not left to the refresh, which the vehicle's pushed
+# updates keep putting off while it's awake
+DEPARTURE_RETRY_MIN = 60
+DEPARTURE_RETRY_MAX = 15 * 60
 # How long after its departure a temporary precondition schedule counts as current,
 # before it's deleted so its next weekly occurrence never fires
 PRECONDITION_CLEANUP_GRACE_SECONDS = 2 * 60
@@ -651,6 +656,8 @@ class VehicleCoordinator(RivianDataUpdateCoordinator[dict[str, Any]]):
         self._empty_list_hold: CALLBACK_TYPE | None = None
         self._departure_subscription = 0
         self._departure_failure_logged = False
+        self._departure_retry: CALLBACK_TYPE | None = None
+        self._departure_retry_delay = DEPARTURE_RETRY_MIN
         # the in-flight reconcile task, tracked so overlapping schedules collapse into one
         # and a pending pass can be cancelled cleanly on shutdown
         self._reconcile_task: asyncio.Task[None] | None = None
@@ -1008,6 +1015,37 @@ class VehicleCoordinator(RivianDataUpdateCoordinator[dict[str, Any]]):
                     "Unable to subscribe to departure schedules for %s",
                     self.vehicle_id,
                 )
+                self._schedule_departure_retry()
+
+    @callback
+    def _schedule_departure_retry(self) -> None:
+        """Subscribe to the departure schedules again later, backing off."""
+        if self._departure_retry or self._shutting_down:
+            return
+        delay = self._departure_retry_delay
+        self._departure_retry_delay = min(delay * 2, DEPARTURE_RETRY_MAX)
+        self._departure_retry = async_call_later(
+            self.hass, delay, self._retry_departure_subscription
+        )
+
+    async def _retry_departure_subscription(self, _now: datetime) -> None:
+        """Subscribe to the departure schedules again, if still not subscribed."""
+        self._departure_retry = None
+        try:
+            await self._subscribe_departure_schedules()
+        except Exception as err:  # noqa: BLE001
+            _LOGGER.debug(
+                "Unable to subscribe to departure schedules for %s: %s",
+                self.vehicle_id,
+                err,
+            )
+            self._schedule_departure_retry()
+
+    @callback
+    def _cancel_departure_retry(self) -> None:
+        if self._departure_retry:
+            self._departure_retry()
+            self._departure_retry = None
 
     @callback
     def _departure_subscription_failed(
@@ -1042,6 +1080,7 @@ class VehicleCoordinator(RivianDataUpdateCoordinator[dict[str, Any]]):
             self._departure_stale = True
             if unsub:
                 await unsub()
+            self._schedule_departure_retry()
 
     @callback
     def _process_departure_schedules(self, data: dict[str, Any]) -> None:
@@ -1061,6 +1100,9 @@ class VehicleCoordinator(RivianDataUpdateCoordinator[dict[str, Any]]):
             "Vehicle %s departure schedules: %s", self.vehicle_id, redact(schedules)
         )
         self._departure_failure_logged = False
+        # the feed works again
+        self._cancel_departure_retry()
+        self._departure_retry_delay = DEPARTURE_RETRY_MIN
         if not schedules and not self._expect_empty_schedules:
             self._departure_stale = True
             self._departure_refreshed.clear()
@@ -1518,6 +1560,7 @@ class VehicleCoordinator(RivianDataUpdateCoordinator[dict[str, Any]]):
             self._precondition_timer()
             self._precondition_timer = None
         self._cancel_empty_list_hold()
+        self._cancel_departure_retry()
         # the shared WebSocket is closed with the client, once all have stopped
         await self._unsubscribe()
         return await super().async_shutdown()
@@ -1745,7 +1788,7 @@ class VehicleCoordinator(RivianDataUpdateCoordinator[dict[str, Any]]):
         elif new_time:
             self._motion_fix_time = new_time
         if (speed := fix.get("gnssSpeed")) and (
-            speed > MAX_PLAUSIBLE_SPEED or not fits_distance
+            not 0 <= speed <= MAX_PLAUSIBLE_SPEED or not fits_distance
         ):
             # Keeps the previous speed
             del fix["gnssSpeed"]
