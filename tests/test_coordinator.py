@@ -157,6 +157,28 @@ def _held_coordinator(
     return coordinator, timers
 
 
+async def test_held_empty_list_ends_with_its_feed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A hold ending while its feed unsubscribes doesn't count for the next one."""
+    coordinator, timers = _held_coordinator(monkeypatch)
+    coordinator._departure_subscribe_lock = asyncio.Lock()
+    coordinator._shutting_down = False
+    _received(coordinator, [])
+
+    async def unsubscribe() -> None:
+        timers.calls[0][1](None)  # the hold ends meanwhile
+
+    coordinator._unsub_departure_handler = unsubscribe
+    coordinator.api = MagicMock(subscribe_for_departure_schedules=AsyncMock())
+
+    await coordinator._subscribe_departure_schedules(force=True)
+
+    timers.calls[0][2].assert_called_once()  # the hold is cancelled
+    assert coordinator._departure_schedules == [{"id": "a"}]
+    assert not coordinator._departure_refreshed.is_set()
+
+
 def test_held_empty_list_dropped_for_the_full_list(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -185,14 +207,6 @@ def test_held_empty_list_used_if_nothing_follows(
     assert coordinator._departure_schedules == []
     assert coordinator._departure_refreshed.is_set()
     assert not coordinator._departure_stale
-
-
-class _TranslatedError(Exception):
-    """Stands in for Home Assistant's errors, keeping their translation key."""
-
-    def __init__(self, *args: Any, **kwargs: Any) -> None:
-        super().__init__(*args)
-        self.translation_key = kwargs.get("translation_key")
 
 
 @pytest.mark.parametrize(
@@ -519,17 +533,6 @@ class _Timers:
         cancel = MagicMock()
         self.calls.append((delay, action, cancel))
         return cancel
-
-    @property
-    def delay(self) -> float:
-        return self.calls[-1][0]
-
-
-@pytest.fixture
-def timers(monkeypatch: pytest.MonkeyPatch) -> _Timers:
-    timers = _Timers()
-    monkeypatch.setattr(coordinator_module, "async_call_later", timers)
-    return timers
 
 
 async def test_overlapping_departure_subscribes_open_one() -> None:

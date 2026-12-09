@@ -82,6 +82,7 @@ async def test_off_keeps_pet_comfort() -> None:
     assert err.value.translation_key == "pet_comfort_on"
     cabin.coordinator.send_parallax_command.assert_not_awaited()
     cabin.coordinator.send_vehicle_command.assert_not_awaited()
+    cabin.coordinator.stop_climate_hold.assert_not_awaited()
 
 
 async def test_off_ends_climate_hold() -> None:
@@ -180,17 +181,19 @@ async def test_pet_comfort_preset_while_on_does_nothing() -> None:
     await cabin.async_set_preset_mode(climate.PET_COMFORT)
     cabin.coordinator.send_parallax_command.assert_not_awaited()
     cabin.coordinator.send_vehicle_command.assert_not_awaited()
+    cabin.coordinator.stop_climate_hold.assert_not_awaited()
 
 
 async def test_other_presets_keep_pet_comfort() -> None:
     """While pet comfort is on, choosing another preset raises like turning off."""
     for preset in ("LO", climate.DEFROST_DEFOG, climate.CLIMATE_HOLD):
-        cabin = commanded({"petModeStatus": "on"})
+        cabin = commanded({"petModeStatus": "on", "climateHoldStatus": "on"})
         with pytest.raises(TranslatedError) as err:
             await cabin.async_set_preset_mode(preset)
         assert err.value.translation_key == "pet_comfort_on"
         cabin.coordinator.send_parallax_command.assert_not_awaited()
         cabin.coordinator.send_vehicle_command.assert_not_awaited()
+        cabin.coordinator.stop_climate_hold.assert_not_awaited()
 
 
 async def test_other_presets_end_climate_hold() -> None:

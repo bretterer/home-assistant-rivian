@@ -173,7 +173,8 @@ SEND_LOCATION_SCHEMA: Final = vol.Schema(
         # a search result's; an empty one, as when a search found nothing, is refused
         vol.Inclusive("place_id", "place"): _TEXT_SCHEMA,
         vol.Inclusive(ATTR_NAME, "place"): cv.string,
-        vol.Optional("address"): cv.string,
+        # search_places gives None for a place without one
+        vol.Optional("address"): vol.Any(None, cv.string),
     }
 )
 

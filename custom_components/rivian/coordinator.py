@@ -901,6 +901,10 @@ class VehicleCoordinator(RivianDataUpdateCoordinator[dict[str, Any]]):
                 return
             if unsub := self._unsub_departure_handler:
                 self._unsub_departure_handler = None
+                # Before awaiting: the old feed's held empty list can't end its
+                # hold during the await and count as the new feed's list
+                self._departure_subscription += 1
+                self._cancel_empty_list_hold()
                 await unsub()
             # an empty list held from the previous subscription isn't this one's
             self._cancel_empty_list_hold()
@@ -1065,17 +1069,18 @@ class VehicleCoordinator(RivianDataUpdateCoordinator[dict[str, Any]]):
                 # one predating HA's own change could also create a second
                 async with self._departure_lock:
                     await self._ensure_fresh_departure_schedules()
-            repeats_weekly, comfort = self._precondition_request(
-                lead_minutes, temperature
-            )
-            changes = {
-                "isEnabled": True,
-                "repeatsWeekly": repeats_weekly,
-                "departureSettings": {"comfortSettings": comfort},
-            }
             # under the cleanup lock, so cleanup can't delete the schedule this
             # picks as current before it's moved
             async with self._precondition_cleanup_lock:
+                # once the waits are over, so they don't shorten the lead
+                repeats_weekly, comfort = self._precondition_request(
+                    lead_minutes, temperature
+                )
+                changes = {
+                    "isEnabled": True,
+                    "repeatsWeekly": repeats_weekly,
+                    "departureSettings": {"comfortSettings": comfort},
+                }
                 now = time.time()
                 if current := next(
                     (
@@ -1424,7 +1429,8 @@ class VehicleCoordinator(RivianDataUpdateCoordinator[dict[str, Any]]):
             self._precondition_timer()
             self._precondition_timer = None
         self._cancel_empty_list_hold()
-        await self._unsubscribe(True)
+        # the shared WebSocket is closed with the client, once all have stopped
+        await self._unsubscribe()
         return await super().async_shutdown()
 
     @callback
@@ -1754,7 +1760,7 @@ class VehicleCoordinator(RivianDataUpdateCoordinator[dict[str, Any]]):
 
         return new_data
 
-    async def _unsubscribe(self, close_monitor: bool = False):
+    async def _unsubscribe(self) -> None:
         """Unsubscribe."""
         # Take the handles before awaiting, so overlapping calls unsubscribe once
         # and don't clear handles set by a newer subscription
@@ -1783,8 +1789,6 @@ class VehicleCoordinator(RivianDataUpdateCoordinator[dict[str, Any]]):
             self._departure_stale = True
             if unsub_departure:
                 await unsub_departure()
-        if close_monitor and (monitor := self.api._ws_monitor):
-            await monitor.close()
 
     def _note_report(self, reported: datetime | None) -> None:
         """Keep the newest time the vehicle reported data."""
@@ -1866,8 +1870,12 @@ class VehicleCoordinator(RivianDataUpdateCoordinator[dict[str, Any]]):
         payload: bytes = b"",
         *,
         command: VehicleCommand | None = None,
+        still_wanted: Callable[[], bool] | None = None,
     ) -> None:
         """Send a signed Parallax command and wait for the vehicle's result.
+
+        If `still_wanted` returns False once its result can be followed, just
+        before sending, it isn't sent.
 
         A released side bin that doesn't clear its latch reports a timeout though
         it opened, so for those `command`s that's logged instead of raised.
@@ -1888,8 +1896,10 @@ class VehicleCoordinator(RivianDataUpdateCoordinator[dict[str, Any]]):
         unsubscribe = await self.api.subscribe_for_parallax_command_state(
             self.vehicle_id, command_id, on_state
         )
-        _LOGGER.debug("Sending %s over Parallax, command %s", rvm, command_id)
         try:
+            if still_wanted and not still_wanted():
+                return
+            _LOGGER.debug("Sending %s over Parallax, command %s", rvm, command_id)
             if not await self.api.send_parallax_command(
                 self.vehicle_id,
                 rvm,
@@ -2028,7 +2038,11 @@ class VehicleCoordinator(RivianDataUpdateCoordinator[dict[str, Any]]):
             return
         _LOGGER.debug("Sending the climate hold again, now that the vehicle is awake")
         await self.send_parallax_command(
-            SET_CLIMATE_HOLD_RVM, encode_climate_hold(True)
+            SET_CLIMATE_HOLD_RVM,
+            encode_climate_hold(True),
+            # checked again just before sending, so a stop sent while this
+            # subscribes isn't overtaken
+            still_wanted=lambda: request == self._climate_hold_request,
         )
 
     def cancel_climate_hold_resend(self) -> None:

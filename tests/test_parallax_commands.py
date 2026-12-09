@@ -166,6 +166,14 @@ async def test_parallax_command_sent_unconfirmed_without_a_subscription() -> Non
     coor.api.send_parallax_command.assert_awaited_once()
 
 
+async def test_parallax_command_no_longer_wanted_is_not_sent() -> None:
+    """One no longer wanted once its result can be followed isn't sent."""
+    coor = vehicle([])
+    await coor.send_parallax_command("climate.hold", still_wanted=lambda: False)
+    coor.api.send_parallax_command.assert_not_awaited()
+    coor.unsubscribe.assert_awaited_once()
+
+
 class TranslatedError(Exception):
     """Stands in for Home Assistant's errors, keeping their translation."""
 

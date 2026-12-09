@@ -50,6 +50,8 @@ class _Client:
         # identity IDs whose disenrolling raises, or that Rivian refuses
         self.disenroll_fails: set[str] = set()
         self.disenroll_refused: set[str] = set()
+        # vehicles whose subscription Rivian refuses
+        self.refused: set[str] = set()
         self.closed = False
 
     csrf_fails = False
@@ -65,9 +67,11 @@ class _Client:
         return SimpleNamespace(json=AsyncMock(return_value=result))
 
     async def subscribe_for_departure_schedules(
-        self, vehicle_id: str, callback: Any
+        self, vehicle_id: str, callback: Any, *, on_error: Any = None
     ) -> AsyncMock:
-        if (schedules := self.schedules.get(vehicle_id)) is not None:
+        if vehicle_id in self.refused:
+            on_error({"type": "error"})
+        elif (schedules := self.schedules.get(vehicle_id)) is not None:
             # Rivian can send an empty list just before the full one
             callback({"payload": {"data": {"vehicleDepartureSchedules": []}}})
             if schedules:
@@ -255,6 +259,20 @@ async def test_vehicle_without_schedules_needs_no_warning(
 
     assert client.deleted == []
     assert "Unable" not in caplog.text
+
+
+async def test_refused_subscription_doesnt_wait(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """No list is coming, so it says what to delete without the full wait."""
+    client = _Client({"V1": [{"id": "S1", "name": "HA Precondition Now"}]})
+    client.refused = {"V1"}
+    hass, entry = _removal(monkeypatch, client)
+
+    await asyncio.wait_for(rivian.async_remove_entry(hass, entry), 0.4)
+
+    assert client.deleted == []
+    assert "Unable to get vehicle V1's departure schedules" in caplog.text
 
 
 async def test_phone_disenrolled_without_a_csrf_token(

@@ -167,6 +167,18 @@ async def test_settings_unchanged_go_back() -> None:
     flow.async_create_entry.assert_not_called()
 
 
+async def test_settings_never_saved_unchanged_go_back() -> None:
+    """Settings never saved are submitted as their defaults, which is no change."""
+    flow = _flow({"public_key": "key"}, {})
+
+    result = await flow.async_step_settings(
+        {"vehicle_image_style": "cel", "weather_lookups": False}
+    )
+
+    assert result["menu"]["settings"] == "Settings"
+    flow.async_create_entry.assert_not_called()
+
+
 @pytest.mark.parametrize(
     ("result", "reason"),
     [
