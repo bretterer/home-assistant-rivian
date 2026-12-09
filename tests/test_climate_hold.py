@@ -114,6 +114,7 @@ def holding(
     coor._climate_hold_request = 0
     coor._climate_hold_requested = False
     coor._climate_hold_starts = 0
+    coor._climate_hold_stops = 0
     values = {
         "powerState": power_state,
         "climateHoldStatus": "off",
@@ -386,6 +387,8 @@ async def test_vehicle_that_stays_asleep() -> None:
         await coor.start_climate_hold()
     assert coor.send_parallax_command.await_count == 1
     coor.unsubscribe.assert_called_once()
+    # it reached the vehicle, which may still start it
+    assert coor.climate_hold_requested
     coor = holding([None], [])
     await coor.start_climate_hold()
     assert coor.send_parallax_command.await_count == 1
@@ -408,7 +411,28 @@ async def test_rejected_hold_raised_at_once() -> None:
     ):
         await asyncio.wait_for(coor.start_climate_hold(), 1)
     assert err.value.translation_key == "command_rejected"
+    # nothing is starting, so turning climate off needn't stop it
+    assert not coor.climate_hold_requested
     assert coor.send_parallax_command.await_count == 1
+
+
+async def test_rejected_resend_keeps_the_hold_requested() -> None:
+    """A rejected resend leaves the first send, which may still start the hold."""
+    rejected = TranslatedError(translation_key="command_rejected")
+    coor = holding([FAILED, rejected], WAKES)
+    with pytest.raises(TranslatedError):
+        await coor.start_climate_hold()
+    assert coor.send_parallax_command.await_count == 2
+    assert coor.climate_hold_requested
+
+
+async def test_rejected_start_keeps_an_earlier_one_requested() -> None:
+    """A rejected start leaves an earlier start, which may still come on."""
+    coor = holding([TranslatedError(translation_key="command_rejected")], [])
+    coor._climate_hold_requested = True
+    with pytest.raises(TranslatedError):
+        await coor.start_climate_hold()
+    assert coor.climate_hold_requested
 
 
 async def test_hold_that_comes_on_returns_at_once() -> None:
@@ -459,6 +483,25 @@ async def test_stop_yields_to_a_newer_start() -> None:
     await coor.stop_climate_hold()
     assert stop_wanted == [False]
     assert coor.climate_hold_requested
+
+
+async def test_rejected_start_during_a_stop_keeps_the_hold_requested() -> None:
+    """A start rejected while it took over a stop leaves the earlier hold to stop."""
+    coor = holding([None], [], power_state="ready")
+    coor._climate_hold_requested = True
+
+    async def send(*args: Any, still_wanted: Any = None, **kwargs: Any) -> None:
+        if args[1] is False:
+            with pytest.raises(TranslatedError):
+                await coor.start_climate_hold()  # a start arrives meanwhile
+        else:
+            raise TranslatedError(translation_key="command_rejected")
+
+    coor.send_parallax_command = AsyncMock(side_effect=send)
+    await coor.stop_climate_hold()
+    # the stop gave way and the start was refused, so the earlier hold may come on
+    assert coor.climate_hold_requested
+    assert coor._climate_hold_stops == 0
 
 
 async def test_stop_kept_when_a_resend_is_cancelled() -> None:

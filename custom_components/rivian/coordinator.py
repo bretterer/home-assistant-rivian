@@ -622,6 +622,8 @@ class VehicleCoordinator(RivianDataUpdateCoordinator[dict[str, Any]]):
         self._climate_hold_requested = False
         # Counts starts only, which a stop gives way to
         self._climate_hold_starts = 0
+        # Stops still being sent, which a newer start can take over
+        self._climate_hold_stops = 0
         # All of the vehicle's charging schedules (entities manage the first);
         # None until fetched successfully
         self._charging_schedules: list[dict[str, Any]] | None = None
@@ -2061,16 +2063,39 @@ class VehicleCoordinator(RivianDataUpdateCoordinator[dict[str, Any]]):
         Without a known power state, the vehicle is taken as awake. It isn't
         sent again once the hold is turned off or started again.
         """
+        # An earlier start, not stopped since, may still come on. One whose stop
+        # is still being sent too, as this start takes over from that stop
+        earlier = self._climate_hold_requested or self._climate_hold_stops > 0
         self._climate_hold_request += 1
         self._climate_hold_requested = True
         self._climate_hold_starts += 1
         request = self._climate_hold_request
+        # Set once a send may have reached the vehicle
+        sent: list[bool] = []
 
         def still_wanted() -> bool:
             # Checked just before each send, so a stop or newer start sent while
             # it subscribes to the command's state isn't overtaken
             return request == self._climate_hold_request
 
+        try:
+            await self._send_climate_hold(request, still_wanted, sent)
+        except HomeAssistantError as err:
+            # Refused outright, with nothing from this start or an earlier one
+            # that may come on, so there's no hold starting for a stop to stop
+            if (
+                getattr(err, "translation_key", None) == "command_rejected"
+                and still_wanted()
+                and not sent
+                and not earlier
+            ):
+                self._climate_hold_requested = False
+            raise
+
+    async def _send_climate_hold(
+        self, request: int, still_wanted: Callable[[], bool], sent: list[bool]
+    ) -> None:
+        """Send a climate hold start, and again if a waking vehicle lost it."""
         if self.get("powerState") != "sleep":
             await self.send_parallax_command(
                 SET_CLIMATE_HOLD_RVM,
@@ -2123,6 +2148,9 @@ class VehicleCoordinator(RivianDataUpdateCoordinator[dict[str, Any]]):
                 if err.translation_key not in ("command_failed", "command_unconfirmed"):
                     raise
                 error = err
+            # Reached the vehicle, or may have, so a rejected resend doesn't
+            # mean nothing is starting
+            sent.append(True)
             if not still_wanted():
                 # Turned off or started again meanwhile, which takes over
                 return
@@ -2178,12 +2206,17 @@ class VehicleCoordinator(RivianDataUpdateCoordinator[dict[str, Any]]):
         """Stop a climate hold, and any still waiting to be sent again."""
         self.cancel_climate_hold_resend()
         starts = self._climate_hold_starts
-        await self.send_parallax_command(
-            SET_CLIMATE_HOLD_RVM,
-            encode_climate_hold(False),
-            # a hold started again meanwhile takes over; cancelling a resend doesn't
-            still_wanted=lambda: starts == self._climate_hold_starts,
-        )
+        self._climate_hold_stops += 1
+        try:
+            await self.send_parallax_command(
+                SET_CLIMATE_HOLD_RVM,
+                encode_climate_hold(False),
+                # a hold started again meanwhile takes over; cancelling a resend
+                # doesn't
+                still_wanted=lambda: starts == self._climate_hold_starts,
+            )
+        finally:
+            self._climate_hold_stops -= 1
 
     async def set_climate_hold_duration(self, minutes: int) -> None:
         """Set how long a climate hold lasts."""

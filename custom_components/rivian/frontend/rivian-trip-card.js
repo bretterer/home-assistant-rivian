@@ -215,9 +215,12 @@ const FLAG_PATH = "M14.4,6L14,4H5V21H7V14H12.6L13,16H20V6H14.4Z";
  * stop's name and arrival time shown on hover or keyboard focus, and toggled by
  * a tap. `onOpen`, if given, is called when the marker is activated (see the
  * click handler). Styled inline, as it's placed inside the map.
+ *
+ * Returns the element and `relabel`, which updates its name and arrival time in
+ * place, keeping an open tooltip and keyboard focus.
  */
 function markerElement(
-  { number, name, time, title: label, charging, next, destination },
+  { number, charging, next, destination, ...labels },
   { color, chargingColor, onOpen }
 ) {
   const element = document.createElement("div");
@@ -236,7 +239,6 @@ function markerElement(
   }
   // The map sets these for interactive markers too, and keeps ones already set
   element.setAttribute("role", "button");
-  element.setAttribute("aria-label", label);
   element.tabIndex = 0;
   Object.assign(element.style, {
     position: "relative",
@@ -258,14 +260,16 @@ function markerElement(
 
   const tooltip = document.createElement("div");
   const title = document.createElement("div");
-  title.textContent = name;
   title.style.fontWeight = "bold";
-  tooltip.append(title);
-  if (time) {
-    const arrival = document.createElement("div");
-    arrival.textContent = time;
-    tooltip.append(arrival);
-  }
+  const arrival = document.createElement("div");
+  tooltip.append(title, arrival);
+  const relabel = ({ name, time, title: label }) => {
+    element.setAttribute("aria-label", label);
+    title.textContent = name;
+    arrival.textContent = time ?? "";
+    arrival.hidden = !time;
+  };
+  relabel(labels);
   Object.assign(tooltip.style, {
     display: "none",
     position: "absolute",
@@ -339,7 +343,7 @@ function markerElement(
     else hide();
   });
   element.addEventListener("blur", hide);
-  return element;
+  return { element, relabel };
 }
 
 /** The entity IDs of every Rivian Destination sensor. */
@@ -563,9 +567,25 @@ if (typeof customElements !== "undefined" && !customElements.get(CARD_TYPE)) {
       const engineChanged = numbered && this._map._engine !== this._routeEngine;
       if (route && !this._map._engine && this.isConnected) this._retryForEngine();
       if (!viewChanged && !engineChanged && timingKey === this._timingKey) return;
+      // The stops without their times: when only the times change, the numbered
+      // markers are relabeled in place, so a tapped one's tooltip stays open (and
+      // a second tap opens its sensor) and keyboard focus isn't lost
+      const stopsKey = JSON.stringify(stops.map(({ arrival: _, ...stop }) => stop));
+      if (
+        !viewChanged &&
+        !engineChanged &&
+        numbered &&
+        this._relabels &&
+        stopsKey === this._stopsKey
+      ) {
+        this._timingKey = timingKey;
+        this._relabelStops(stops);
+        return;
+      }
       this._routeKey = route;
       this._entitiesKey = entitiesKey;
       this._timingKey = timingKey;
+      this._stopsKey = stopsKey;
       this._drawRoute({ route, tripStart, arrival, stops, nextStop });
       if (numbered && this._map._engine === this._failedEngine) {
         // Numbering the stops just failed: show the fallback's markers now
@@ -609,6 +629,7 @@ if (typeof customElements !== "undefined" && !customElements.get(CARD_TYPE)) {
       }
       this._routeHandles = undefined;
       this._routeEngine = undefined;
+      this._relabels = undefined;
     }
 
     _drawRoute({ route, tripStart, arrival, stops, nextStop }) {
@@ -644,30 +665,31 @@ if (typeof customElements !== "undefined" && !customElements.get(CARD_TYPE)) {
         style?.getPropertyValue("--dark-primary-color").trim() || "#03a9f4";
       const chargingColor =
         style?.getPropertyValue("--success-color").trim() || "#43a047";
-      const language = this._hass.locale?.language;
-      const timeOptions = timeFormatOptions(this._hass.locale, this._hass.config?.time_zone);
       const layer = buildRouteLayer(route, color);
       // Drawn for this engine even when there's no usable route, so it isn't
       // redrawn on every state update
       this._routeEngine = engine;
       if (!layer) return;
       this._routeHandles = [engine.addPath(layer)];
-      const markers = stopMarkers(stops, {
-        formatTime: (date) =>
-          date.toLocaleTimeString(language, timeOptions),
-      });
+      this._relabels = new Map();
+      const markers = stopMarkers(stops, { formatTime: this._formatTime() });
       // The next stop is placed last, on top of any stops it overlaps
       const ordered = [...markers.filter((m) => !m.next), ...markers.filter((m) => m.next)];
       for (const marker of ordered) {
         const size = marker.next ? 34 : 22;
-        const element = markerElement(marker, {
+        const { element, relabel } = markerElement(marker, {
           color,
           chargingColor,
           // The next stop opens the Next stop sensor, and the others the
           // Destination sensor, which lists every stop. The destination's flag
           // always opens the Destination sensor, even when it's also next.
+          // Looked up as it opens, as a marker is kept while only times change
           onOpen: () =>
-            this._openMoreInfo(marker.next && !marker.destination ? nextStop : undefined),
+            this._openMoreInfo(
+              marker.next && !marker.destination
+                ? this._relatedEntities().nextStop
+                : undefined
+            ),
         });
         this._routeHandles.push(
           engine.addMarker(element, marker.location, {
@@ -681,8 +703,23 @@ if (typeof customElements !== "undefined" && !customElements.get(CARD_TYPE)) {
         );
         // Above the other raised markers too, such as the vehicle when selected
         if (marker.next) element.style.zIndex = "2";
+        this._relabels.set(marker.number, relabel);
       }
       this._routeEngine = engine;
+    }
+
+    /** Format an arrival time with the user's time settings. */
+    _formatTime() {
+      const language = this._hass.locale?.language;
+      const options = timeFormatOptions(this._hass.locale, this._hass.config?.time_zone);
+      return (date) => date.toLocaleTimeString(language, options);
+    }
+
+    /** Update the numbered markers' names and arrival times in place. */
+    _relabelStops(stops) {
+      for (const marker of stopMarkers(stops, { formatTime: this._formatTime() })) {
+        this._relabels.get(marker.number)?.(marker);
+      }
     }
 
     /** Open an entity's more-info dialog, by default the Destination sensor's. */
