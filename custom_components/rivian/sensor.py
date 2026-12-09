@@ -408,6 +408,17 @@ def _destination_attributes(coordinator: VehicleCoordinator) -> dict[str, Any] |
     ) is None:
         return None
     next_stop = _next_stop(coordinator)
+    arrival = _arrival(destination, coordinator, "finalDestinationArrivalTime")
+    next_arrival = _next_stop_arrival(coordinator)
+
+    def stop_arrival(waypoint: dict[str, Any]) -> datetime | None:
+        # live for the destination and the next stop, as their sensors show them
+        if waypoint is destination:
+            return arrival
+        if waypoint is next_stop:
+            return next_arrival
+        return waypoint.get("arrivalTime")
+
     return attributes | {
         # Google-encoded polyline of the whole trip, and every stop (both
         # excluded from the recorder)
@@ -418,13 +429,13 @@ def _destination_attributes(coordinator: VehicleCoordinator) -> dict[str, Any] |
                 "latitude": _coordinate(waypoint.get("latitude")),
                 "longitude": _coordinate(waypoint.get("longitude")),
                 "charging": waypoint.get("type") == "chargingStop",
-                "arrival": waypoint.get("arrivalTime"),
+                "arrival": stop_arrival(waypoint),
                 "next": waypoint is next_stop,
             }
             for waypoint in _waypoints(coordinator)
         ],
         "trip_start": coordinator.get("originTime"),
-        "arrival": _arrival(destination, coordinator, "finalDestinationArrivalTime"),
+        "arrival": arrival,
     }
 
 

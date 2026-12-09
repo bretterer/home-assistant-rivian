@@ -210,20 +210,23 @@ class RivianClimateEntity(RivianVehicleControlEntity, ClimateEntity):
             await self.coordinator.send_vehicle_command(
                 command=VehicleCommand.VEHICLE_CABIN_PRECONDITION_ENABLE
             )
-        await self.async_set_temperature(
-            temperature={"LO": 0, "HI": 63.5}.get(preset_mode)
-        )
+        if (temperature := {"LO": 0, "HI": 63.5}.get(preset_mode)) is not None:
+            # Enabled already after a hold, which can still read as off
+            await self._set_temperature(temperature, enabled=ended_hold)
 
     async def async_set_temperature(self, **kwargs) -> None:
         """Set new target temperature."""
-        if (temperature := kwargs.get(ATTR_TEMPERATURE)) is None:
-            return
+        if (temperature := kwargs.get(ATTR_TEMPERATURE)) is not None:
+            await self._set_temperature(temperature)
+
+    async def _set_temperature(self, temperature: float, enabled: bool = False) -> None:
+        """Set the target temperature, turning preconditioning on unless `enabled`."""
         if self._defrosting:
             # need to turn off defrost/defog before we can adjust
             await self.coordinator.send_vehicle_command(
                 command=VehicleCommand.CABIN_HVAC_DEFROST_DEFOG, params={"level": 0}
             )
-        if self.hvac_mode == HVACMode.OFF:
+        if not enabled and self.hvac_mode == HVACMode.OFF:
             # must turn on preconditioning to adjust temperature
             await self.coordinator.send_vehicle_command(
                 command=VehicleCommand.VEHICLE_CABIN_PRECONDITION_ENABLE

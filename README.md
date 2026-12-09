@@ -31,7 +31,7 @@ This integration will not share user or vehicle data outside Home Assistant, a s
 
 ## Installation
 
-1. Use the Marketplace. In the Marketplace's menu, choose **Custom repositories** and add `https://github.com/bretterer/home-assistant-rivian` as an **Integration** (adding a repository asks you to connect GitHub first). Then open **Rivian (Unofficial)** and install it. Now skip to 7.
+1. Use the Marketplace. In **Settings** > **Marketplace**, choose **Add from link**, enter `https://github.com/bretterer/home-assistant-rivian` and add it (adding a repository asks you to connect GitHub first). If the Marketplace can't tell what type it is, choose **Integration** and add it again. Then open **Rivian (Unofficial)** and install it. Now skip to 7.
    - To try a beta, choose **Install another version** from the repository's menu and pick it. To get betas as updates, choose **Include pre-releases** from the same menu.
 2. Without the Marketplace, use the tool of choice to open the directory (folder) for your Home Assistant configuration (where you find `configuration.yaml`).
 3. If you do not have a `custom_components` directory (folder) there, you need to create it.
