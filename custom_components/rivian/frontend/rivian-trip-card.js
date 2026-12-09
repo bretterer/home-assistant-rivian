@@ -18,8 +18,13 @@
  * places), with their address, driving distance and time. A chosen place shows
  * at the bottom of the map with Go (Add stop during a trip), which sends it to
  * the vehicle's navigation (Send location, with its place ID, so the vehicle
- * shows its name). During a trip, the bottom shows the destination, arrival
- * time and charge, and End trip.
+ * shows its name), as the trip's next stop during a trip, like the Rivian app.
+ * During a trip, the bottom shows the destination, arrival time and charge, and
+ * End trip. Stops lists the trip's stops with the vehicle's charging stops and
+ * their charge; a stop's name zooms the map to it. The chosen stops can be
+ * reordered (drag, or arrow keys on the handle) or removed; Update route sends
+ * them again as a new trip, and the vehicle plans its charging stops again. A
+ * button under the map's zoom buttons fits the whole route again.
  *
  * The route and numbered stops are drawn through the map's engine. That's
  * internal to Home Assistant's map, so when it isn't available, the route falls
@@ -209,6 +214,57 @@ export function stopPlacesKey(stops) {
   return JSON.stringify((stops ?? []).map((s) => [s.name, s.latitude, s.longitude]));
 }
 
+/** The stops a person chose, leaving out the charging stops the vehicle plans. */
+export function chosenStops(stops) {
+  return (stops ?? []).filter((stop) => !stop.charging);
+}
+
+/**
+ * A charging stop's place and network from its name, as the vehicle sends it:
+ * "Main Street [Tesla]" is "Main Street" on "Tesla".
+ */
+export function chargerName(name) {
+  const match = /^(.*?)\s*\[([^\]]+)\]\s*$/.exec(name ?? "");
+  return match ? { place: match[1], network: match[2] } : { place: name ?? "", network: null };
+}
+
+/**
+ * What a charging stop charges, as "Charge 60% → 77% · 16 min" (or just
+ * "Charging" when the vehicle didn't say).
+ */
+export function chargeDetail(stop) {
+  const percent = (value) => (typeof value === "number" ? `${Math.round(value)}%` : null);
+  const from = percent(stop?.arrival_state_of_charge);
+  const to = percent(stop?.departure_state_of_charge);
+  const levels = from && to ? `${from} → ${to}` : to ? `to ${to}` : null;
+  const time =
+    typeof stop?.charge_duration === "number" ? formatDriveDuration(stop.charge_duration) : null;
+  if (!levels && !time) return "Charging";
+  return `Charge ${[levels, time].filter(Boolean).join(" · ")}`;
+}
+
+/** A copy of a list with one item moved. */
+export function moveItem(list, from, to) {
+  const copy = [...list];
+  const [item] = copy.splice(from, 1);
+  copy.splice(to, 0, item);
+  return copy;
+}
+
+/** Whether a trip's chosen stops are these, in this order. */
+export function sameStops(stops, wanted) {
+  const chosen = chosenStops(stops);
+  return (
+    chosen.length === wanted.length &&
+    chosen.every(
+      (stop, i) =>
+        (!wanted[i].name || stop.name === wanted[i].name) &&
+        Math.abs(stop.latitude - wanted[i].latitude) < STOP_MATCH_DEGREES &&
+        Math.abs(stop.longitude - wanted[i].longitude) < STOP_MATCH_DEGREES
+    )
+  );
+}
+
 /**
  * Whether a sent place is among the trip's stops. Sending while navigating adds
  * the place as a stop, so the Destination sensor's state (the final stop) can
@@ -290,6 +346,12 @@ let openTooltip;
 
 // mdi:flag, for the destination's marker
 const FLAG_PATH = "M14.4,6L14,4H5V21H7V14H12.6L13,16H20V6H14.4Z";
+// mdi:fit-to-screen-outline, for the button showing the whole route
+const OVERVIEW_PATH =
+  "M17,4H20C21.1,4 22,4.9 22,6V8H20V6H17V4M4,8V6H7V4H4C2.9,4 2,4.9 2,6V8H4M20,16V18H17V20H20C21.1,20 22,19.1 22,18V16H20M7,18H4V16H2V18C2,19.1 2.9,20 4,20H7V18M18,8H6V16H18V8Z";
+// mdi:drag, for a stop's handle in the trip's list
+const DRAG_PATH =
+  "M7,19V17H9V19H7M11,19V17H13V19H11M15,19V17H17V19H15M7,15V13H9V15H7M11,15V13H13V15H11M15,15V13H17V15H15M7,11V9H9V11H7M11,11V9H13V11H11M15,11V9H17V11H15M7,7V5H9V7H7M11,7V5H13V7H11M15,7V5H17V7H15Z";
 
 /**
  * A numbered stop marker (a flag for the destination), with a tooltip of the
@@ -526,6 +588,7 @@ if (typeof customElements !== "undefined" && !customElements.get(CARD_TYPE)) {
       this._hass = hass;
       this._update();
       this._refreshSearch();
+      for (const waiter of [...(this._waiters ?? [])]) waiter.check();
     }
 
     getCardSize() {
@@ -611,6 +674,16 @@ if (typeof customElements !== "undefined" && !customElements.get(CARD_TYPE)) {
             font-size: 13px; color: var(--secondary-text-color);
             overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
           }
+          /* Under the map's zoom buttons, in their style: 29px buttons 10px from
+             the edge, two of them, with 10px between groups */
+          .overview {
+            position: absolute; left: 10px; top: 78px; z-index: 3; width: 29px; height: 29px;
+            display: flex; align-items: center; justify-content: center; padding: 0;
+            border: 0; border-radius: 4px; cursor: pointer;
+            background: var(--card-background-color); color: var(--primary-text-color);
+            box-shadow: 0 0 0 2px rgba(0, 0, 0, 0.1);
+          }
+          .overview svg { width: 18px; height: 18px; fill: currentColor; }
           .sheet {
             position: absolute; left: 10px; right: 10px; bottom: 10px; z-index: 4;
             display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; padding: 12px 14px;
@@ -630,6 +703,40 @@ if (typeof customElements !== "undefined" && !customElements.get(CARD_TYPE)) {
           }
           .pill.primary { background: var(--primary-color); color: var(--text-primary-color, #fff); }
           .pill.danger { background: var(--error-color, #db4437); }
+          .pill.secondary { background: var(--secondary-background-color); color: var(--primary-text-color); }
+          .pill:disabled { opacity: 0.5; cursor: default; }
+          .sheet.expanded {
+            flex-direction: column; flex-wrap: nowrap; align-items: stretch; gap: 0;
+            max-height: calc(100% - 20px); overflow-y: auto;
+          }
+          .editor-head { display: flex; align-items: center; justify-content: space-between; }
+          .stops { list-style: none; margin: 4px 0 0; padding: 0; }
+          .stop {
+            display: flex; align-items: center; gap: 10px; padding: 8px 0;
+            border-top: 1px solid var(--divider-color); background: var(--card-background-color);
+          }
+          .stop.dragging { opacity: 0.6; }
+          .stop .text { flex: 1; min-width: 0; cursor: pointer; }
+          .stop .marker { cursor: pointer; }
+          .marker {
+            flex: none; width: 24px; height: 24px; border-radius: 50%; display: flex;
+            align-items: center; justify-content: center; color: #fff; font: bold 12px sans-serif;
+            background: var(--dark-primary-color, #0288d1);
+          }
+          .marker svg { width: 14px; height: 14px; fill: currentColor; }
+          .stop.charging .marker { background: var(--success-color, #43a047); }
+          .handle {
+            flex: none; touch-action: none; cursor: grab; user-select: none; padding: 4px;
+            line-height: 0;
+          }
+          .handle svg { width: 22px; height: 22px; fill: var(--secondary-text-color); }
+          .add-stop {
+            width: 100%; margin-top: 8px; padding: 10px 12px; border: 1px dashed var(--divider-color);
+            border-radius: 8px; background: none; color: var(--secondary-text-color);
+            font: inherit; text-align: left; cursor: pointer;
+          }
+          .editor-foot { display: flex; gap: 8px; align-items: center; margin-top: 10px; }
+          .editor-foot .note { flex: 1; font-size: 12px; color: var(--secondary-text-color); }
         </style>
         <ha-card>
           <div class="body">
@@ -643,6 +750,9 @@ if (typeof customElements !== "undefined" && !customElements.get(CARD_TYPE)) {
               </div>
               <div class="panel floating" role="listbox" hidden></div>
             </div>
+            <button class="overview" aria-label="Show the whole route" title="Show the whole route" hidden>
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="${OVERVIEW_PATH}"/></svg>
+            </button>
             <div class="sheet floating" hidden></div>
           </div>
         </ha-card>`;
@@ -651,6 +761,12 @@ if (typeof customElements !== "undefined" && !customElements.get(CARD_TYPE)) {
       }
       this._map = undefined;
       this._sheetKey = undefined;
+      // The sheet is new and empty: an open stops list is drawn again in it
+      this._editorShown = false;
+      this.shadowRoot.querySelector(".overview").addEventListener("click", () => {
+        const points = this._routePoints();
+        if (points.length) this._map?.fitBounds?.(points, this._routeFit({ fly: true }));
+      });
       if (this._config.search) this._setUpSearch();
     }
 
@@ -777,8 +893,9 @@ if (typeof customElements !== "undefined" && !customElements.get(CARD_TYPE)) {
       this._input.blur();
       this._preview = place;
       this._notice = undefined;
-      this._showPins([place]);
+      // The place's sheet first, so the pins are fitted clear of it
       this._renderSheet();
+      this._showPins([place]);
     }
 
     /**
@@ -830,7 +947,7 @@ if (typeof customElements !== "undefined" && !customElements.get(CARD_TYPE)) {
       }
       const vehicle = this._hass.states[this._relatedEntities().vehicle]?.attributes;
       if (typeof vehicle?.latitude === "number") points.push([vehicle.latitude, vehicle.longitude]);
-      if (points.length) this._map.fitBounds?.(points);
+      if (points.length) this._map.fitBounds?.(points, { padding: this._clearOfCovers() });
     }
 
     /** Remove the places' marks, and fit the map to the trip or vehicle again. */
@@ -876,8 +993,9 @@ if (typeof customElements !== "undefined" && !customElements.get(CARD_TYPE)) {
 
     /**
      * The sheet at the bottom of the map, like a map app's: a chosen place with
-     * its drive and Go, a send in progress, or the trip being navigated with the
-     * time left, its arrival and End.
+     * its drive and Go, a send in progress, the trip being navigated with the
+     * time left, its arrival, Stops and End, the route being updated, or the
+     * trip's stops when listed (see _renderEditor).
      */
     _renderSheet() {
       const sheet = this.shadowRoot?.querySelector(".sheet");
@@ -886,13 +1004,29 @@ if (typeof customElements !== "undefined" && !customElements.get(CARD_TYPE)) {
         sheet.hidden = true;
         return;
       }
+      if (this._editing && !this._dragging) this._followTrip();
+      // The search box goes while the stops are listed, which take its place,
+      // and while the route is updated, so nothing is sent in between
+      this.shadowRoot.querySelector(".top").hidden = Boolean(this._editing || this._updating);
+      this._showOverview();
+      if (this._editing) {
+        // Drawn once when opened, and again only by its own changes, so state
+        // updates don't interrupt a drag
+        if (!this._editorShown) this._renderEditor(sheet);
+        return;
+      }
+      sheet.classList.remove("expanded");
+      this._editorShown = false;
       const trip = this._trip();
       const lengthUnit = this._hass.config?.unit_system?.length;
       const now = Date.now();
       let lead;
       let lines = [];
       const buttons = [];
-      if (this._sending) {
+      if (this._updating) {
+        const last = this._updating[this._updating.length - 1];
+        lines = [last?.name, "Updating the route…"];
+      } else if (this._sending) {
         // Shown as the trip it will be from the tap on Go, while the vehicle
         // (up to a minute when asleep) catches up
         const place = this._sending;
@@ -937,6 +1071,7 @@ if (typeof customElements !== "undefined" && !customElements.get(CARD_TYPE)) {
         buttons.push(["cancel", "×", "icon"]);
       } else if (trip) {
         ({ lead, lines } = this._tripSummary(trip, now));
+        buttons.push(["stops", "Stops", "secondary"]);
         buttons.push(["end", "End", "danger"]);
       }
       if (this._notice) lines.push(this._notice);
@@ -1007,11 +1142,347 @@ if (typeof customElements !== "undefined" && !customElements.get(CARD_TYPE)) {
     _act(action) {
       if (action === "send") this._send(this._preview);
       else if (action === "end") this._endTrip();
+      else if (action === "stops") this._openStops();
       else {
         this._preview = undefined;
         this._notice = undefined;
         this._closeSearch();
         this._renderSheet();
+      }
+    }
+
+    _openStops() {
+      const trip = this._trip();
+      if (!trip) return;
+      this._editing = chosenStops(trip.stops).map((stop) => ({ ...stop }));
+      this._editingFrom = stopPlacesKey(this._editing);
+      this._editorShown = false;
+      this._renderSheet();
+    }
+
+    _closeStops() {
+      this._editing = undefined;
+      this._renderSheet();
+    }
+
+    /**
+     * Keep the open list in step with the trip: closed when the trip ends,
+     * drawn again from the trip while unchanged here, and without the stops
+     * the trip no longer has (a stop passed) once changed here.
+     */
+    _followTrip() {
+      const trip = this._trip();
+      if (!trip) {
+        this._editing = undefined;
+        return;
+      }
+      const tripStops = chosenStops(trip.stops);
+      const tripKey = stopPlacesKey(tripStops);
+      if (tripKey === this._editingFrom) return;
+      if (stopPlacesKey(this._editing) === this._editingFrom) {
+        this._editing = tripStops.map((stop) => ({ ...stop }));
+      } else {
+        const kept = new Set(tripStops.map((stop) => stopPlacesKey([stop])));
+        this._editing = this._editing.filter((stop) => kept.has(stopPlacesKey([stop])));
+      }
+      this._editingFrom = tripKey;
+      this._editorShown = false;
+    }
+
+    /**
+     * The trip's stops, like the Rivian app's list: numbered in trip order with
+     * the destination last, each with a handle to drag it and a button to remove
+     * it. The vehicle's charging stops are listed where they fall, but can't be
+     * moved: the vehicle plans them again, so they go once the stops change.
+     */
+    _renderEditor(sheet) {
+      this._editorShown = true;
+      this._sheetKey = undefined;
+      sheet.classList.add("expanded");
+      const head = document.createElement("div");
+      head.className = "editor-head";
+      head.innerHTML = `<div class="name">Stops</div>
+        <button class="icon-button" aria-label="Close">×</button>`;
+      head.querySelector("button").addEventListener("click", () => this._closeStops());
+
+      const list = document.createElement("ol");
+      list.className = "stops";
+      // Arrival times are the trip's: once the stops change, they no longer apply
+      const changed = stopPlacesKey(this._editing) !== this._editingFrom;
+      const trip = this._trip();
+      let chosen = 0;
+      const shown =
+        changed || !trip
+          ? this._editing
+          : trip.stops.map((stop) => (stop.charging ? stop : (this._editing[chosen++] ?? stop)));
+      let editable = 0;
+      const rows = shown.map((stop) => {
+        if (stop.charging) return this._showOnTap(this._chargingRow(stop), stop);
+        // With changes pending, a tap would drop them: Update route or close
+        const tappable = !changed;
+        const index = editable++;
+        const row = document.createElement("li");
+        row.className = "stop";
+        row.stop = stop;
+        row.innerHTML = `<div class="marker"></div>
+          <div class="text"><div class="name"></div><div class="detail"></div></div>
+          <div class="handle" role="button" tabindex="0" aria-label="Move (arrow keys)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="${DRAG_PATH}"/></svg></div>
+          <button class="icon-button remove" aria-label="Remove">×</button>`;
+        row.querySelector(".text .name").textContent = stop.name;
+        const arrival =
+          !changed && this._timeText(stop.arrival ? new Date(stop.arrival) : null);
+        const charge =
+          !changed && typeof stop.arrival_state_of_charge === "number"
+            ? `${Math.round(stop.arrival_state_of_charge)}%`
+            : null;
+        row.querySelector(".text .detail").textContent = [arrival && `Arrive ${arrival}`, charge]
+          .filter(Boolean)
+          .join(" · ");
+        row.querySelector(".remove").addEventListener("click", () => {
+          this._editing = this._editing.filter((_, i) => i !== index);
+          this._renderEditor(sheet);
+        });
+        this._dragHandle(row, list, sheet);
+        this._moveByKeys(row, index, sheet);
+        return tappable ? this._showOnTap(row, stop) : row;
+      });
+      list.append(...rows);
+      this._numberStops(list);
+
+      // Adding goes through the search, which would drop changes pending here
+      const add = document.createElement("button");
+      add.className = "add-stop";
+      add.textContent = "+ Add stop";
+      add.hidden = changed;
+      add.addEventListener("click", () => {
+        this._closeStops();
+        this._input?.focus();
+      });
+
+      const foot = document.createElement("div");
+      foot.className = "editor-foot";
+      const note = document.createElement("div");
+      note.className = "note";
+      const charging = shown.some((stop) => stop.charging);
+      note.textContent = changed
+        ? "Charging stops are planned again"
+        : charging
+          ? "The vehicle plans the charging stops"
+          : "";
+      const update = document.createElement("button");
+      update.className = this._editing.length ? "pill primary" : "pill danger";
+      update.textContent = this._editing.length ? "Update route" : "End trip";
+      update.disabled = !changed;
+      update.addEventListener("click", () => this._updateRoute(this._editing));
+      foot.append(note, update);
+
+      sheet.replaceChildren(head, list, add, foot);
+      sheet.hidden = false;
+    }
+
+    /**
+     * Tapping a stop's number or name (or Enter on its name) closes the list and
+     * zooms the map to it.
+     */
+    _showOnTap(row, stop) {
+      if (typeof stop.latitude !== "number" || typeof stop.longitude !== "number") return row;
+      const show = () => {
+        this._closeStops();
+        this._map?.fitBounds?.([[stop.latitude, stop.longitude]], {
+          zoom: 15,
+          fly: true,
+          padding: this._clearOfCovers(),
+        });
+      };
+      for (const part of row.querySelectorAll(".marker, .text")) {
+        part.addEventListener("click", show);
+      }
+      const text = row.querySelector(".text");
+      text.tabIndex = 0;
+      text.setAttribute("role", "button");
+      text.addEventListener("keydown", (event) => {
+        if (event.key !== "Enter" && event.key !== " ") return;
+        event.preventDefault();
+        show();
+      });
+      return row;
+    }
+
+    /** Move a stop with the arrow keys on its handle, keeping the handle focused. */
+    _moveByKeys(row, index, sheet) {
+      row.querySelector(".handle").addEventListener("keydown", (event) => {
+        const to = { ArrowUp: index - 1, ArrowDown: index + 1 }[event.key];
+        if (to === undefined) return;
+        event.preventDefault();
+        if (to < 0 || to >= this._editing.length) return;
+        this._editing = moveItem(this._editing, index, to);
+        this._renderEditor(sheet);
+        sheet.querySelectorAll(".stop:not(.charging) .handle")[to]?.focus();
+      });
+    }
+
+    /** A charging stop the vehicle planned, in the list: it can't be moved or removed. */
+    _chargingRow(stop) {
+      const row = document.createElement("li");
+      row.className = "stop charging";
+      row.innerHTML = `<div class="marker"></div>
+        <div class="text"><div class="name"></div><div class="detail"></div></div>`;
+      const { place, network } = chargerName(stop.name);
+      row.querySelector(".text .name").textContent = place || "Charging stop";
+      const arrival = this._timeText(stop.arrival ? new Date(stop.arrival) : null);
+      row.querySelector(".text .detail").textContent = [network, arrival && `Arrive ${arrival}`]
+        .filter(Boolean)
+        .join(" · ");
+      const charge = document.createElement("div");
+      charge.className = "detail";
+      charge.textContent = chargeDetail(stop);
+      row.querySelector(".text").append(charge);
+      return row;
+    }
+
+    /** Number the listed stops, with a flag for the destination. */
+    _numberStops(list) {
+      const rows = [...list.children];
+      rows.forEach((row, index) => {
+        const marker = row.querySelector(".marker");
+        if (index === rows.length - 1) {
+          marker.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${FLAG_PATH}"/></svg>`;
+        } else {
+          marker.textContent = String(index + 1);
+        }
+      });
+    }
+
+    /**
+     * Drag a stop by its handle with a mouse, pen or finger: the row moves among
+     * the others as it passes their middles, and the order is kept on release.
+     */
+    _dragHandle(row, list, sheet) {
+      const handle = row.querySelector(".handle");
+      handle.addEventListener("pointerdown", (event) => {
+        event.preventDefault();
+        this._dragging = true;
+        // Charging stops are planned again for the new order
+        list.querySelectorAll(".stop.charging").forEach((r) => r.remove());
+        this._numberStops(list);
+        // Followed on the window: moving the row in the list would release a
+        // pointer capture on its handle
+        const pointer = event.pointerId;
+        row.classList.add("dragging");
+        const move = (moveEvent) => {
+          if (moveEvent.pointerId !== pointer) return;
+          const others = [...list.children].filter((r) => r !== row);
+          const before = others.find((r) => {
+            const box = r.getBoundingClientRect();
+            return moveEvent.clientY < box.top + box.height / 2;
+          });
+          if (before) {
+            if (row.nextSibling !== before) list.insertBefore(row, before);
+          } else if (list.lastChild !== row) {
+            list.append(row);
+          }
+          this._numberStops(list);
+        };
+        const drop = (upEvent) => {
+          if (upEvent.pointerId !== pointer) return;
+          window.removeEventListener("pointermove", move);
+          window.removeEventListener("pointerup", drop);
+          window.removeEventListener("pointercancel", drop);
+          row.classList.remove("dragging");
+          this._dragging = false;
+          this._editing = [...list.children].map((r) => r.stop);
+          this._renderEditor(sheet);
+        };
+        window.addEventListener("pointermove", move);
+        window.addEventListener("pointerup", drop);
+        window.addEventListener("pointercancel", drop);
+      });
+    }
+
+    /**
+     * Wait for the Destination sensor to show something, checked on every state
+     * update. Resolves true when it does, false after `ms`.
+     */
+    _waitFor(predicate, ms) {
+      return new Promise((resolve) => {
+        const waiter = {
+          check: () => {
+            if (!predicate(this._hass.states[this._config.entity])) return;
+            done(true);
+          },
+        };
+        const done = (value) => {
+          clearTimeout(waiter.timer);
+          this._waiters = (this._waiters ?? []).filter((w) => w !== waiter);
+          resolve(value);
+        };
+        waiter.timer = setTimeout(() => done(false), ms);
+        this._waiters = [...(this._waiters ?? []), waiter];
+        waiter.check();
+      });
+    }
+
+    /**
+     * Send the stops again as a new trip, in their new order. Send trip ends
+     * the trip first, but a sleeping vehicle loses a trip sent right after End
+     * trip, so this ends it, waits until it's gone (or about a minute and a
+     * half, for a vehicle that's offline), then sends the new one, once more if
+     * it isn't picked up.
+     */
+    async _updateRoute(stops) {
+      this._editing = undefined;
+      if (!stops.length) {
+        this._endTrip();
+        return;
+      }
+      this._updating = stops;
+      this._notice = undefined;
+      this._dragging = false;
+      this._endedStops = stopPlacesKey(this._trip()?.stops);
+      this._refreshView();
+      const fail = (notice) => {
+        this._updating = undefined;
+        this._endedStops = undefined;
+        this._setNotice(notice);
+        this._refreshView();
+      };
+      try {
+        await this._hass.callService("rivian", "end_trip", { device_id: this._deviceId() });
+        // Sent even if the vehicle doesn't report it gone: Rivian accepted End
+        // trip, and Send trip ends the trip first anyway
+        await this._waitFor(
+          (destination) => !destination?.attributes.stops?.length,
+          SEND_CONFIRM_MS
+        );
+        for (const wait of [SEND_RETRY_MS, SEND_CONFIRM_MS]) {
+          await this._hass.callService("rivian", "send_trip", {
+            device_id: this._deviceId(),
+            // A stop without a name is named by the action
+            stops: stops.map(({ name, latitude, longitude }) => ({
+              ...(name ? { name } : {}),
+              location: { latitude, longitude },
+            })),
+          });
+          const sent = await this._waitFor(
+            (destination) => sameStops(destination?.attributes.stops, stops),
+            wait
+          );
+          // Removed meanwhile: the card no longer sees the trip, so it's sent
+          // just once
+          if (!this.isConnected) {
+            this._updating = undefined;
+            this._endedStops = undefined;
+            return;
+          }
+          if (sent) {
+            this._updating = undefined;
+            this._refreshView();
+            return;
+          }
+        }
+        fail("The vehicle hasn't picked up the new route. It may be offline.");
+      } catch (err) {
+        fail(`Couldn't update the route: ${err?.message ?? err}`);
       }
     }
 
@@ -1200,6 +1671,7 @@ if (typeof customElements !== "undefined" && !customElements.get(CARD_TYPE)) {
         message.textContent = text;
         message.hidden = false;
         container.hidden = true;
+        this.shadowRoot.querySelector(".overview").hidden = true;
       };
 
       if (!destination) return show(`Entity not found: ${this._config.entity}`);
@@ -1263,6 +1735,8 @@ if (typeof customElements !== "undefined" && !customElements.get(CARD_TYPE)) {
       const viewChanged = route !== this._routeKey || entitiesKey !== this._entitiesKey;
       const engineChanged = numbered && this._map._engine !== this._routeEngine;
       if (route && !this._map._engine && this.isConnected) this._retryForEngine();
+      // Shown again over the same route, after a message hid it
+      this._showOverview();
       if (!viewChanged && !engineChanged && timingKey === this._timingKey) return;
       // The stops without their times: when only the times change, the numbered
       // markers are relabeled in place, so a tapped one's tooltip stays open (and
@@ -1290,6 +1764,7 @@ if (typeof customElements !== "undefined" && !customElements.get(CARD_TYPE)) {
         this._update();
         return;
       }
+      this._showOverview();
       if (!viewChanged) return;
 
       // The vehicle keeps the map's usual marker; without numbered stops, the
@@ -1301,19 +1776,75 @@ if (typeof customElements !== "undefined" && !customElements.get(CARD_TYPE)) {
       // Without a trip, follow the vehicle as it moves
       this._map.autoFit = !route;
       if (numbered && typeof this._map.fitBounds === "function") {
-        // Fit the whole route, which isn't one of the map's own entities or paths
-        const location = this._hass.states[vehicle]?.attributes;
-        const points = [...decodeRoute(route), ...stops.map((s) => [s.latitude, s.longitude])];
-        if (typeof location?.latitude === "number") {
-          points.push([location.latitude, location.longitude]);
-        }
-        const valid = points.filter(
-          ([lat, lng]) => typeof lat === "number" && typeof lng === "number"
-        );
-        if (valid.length) this._map.fitBounds(valid);
+        // Fit the whole route, which isn't one of the map's own entities or
+        // paths, clear of the trip's sheet: drawn first, for a new trip
+        this._renderSheet();
+        const points = this._routePoints();
+        if (points.length) this._map.fitBounds(points, this._routeFit());
       } else {
         this._map.fitMap?.({ unpause_autofit: true });
       }
+    }
+
+    /**
+     * The whole trip, to fit the map to: the route, its stops and the vehicle.
+     * Empty without a route drawn with numbered stops, where the map fits itself.
+     */
+    _routePoints() {
+      const destination = this._hass?.states[this._config.entity];
+      const route = this._tripEnded(destination) ? undefined : destination?.attributes.route;
+      if (!route || !this._routeHandles?.length) return [];
+      const location = this._hass.states[this._relatedEntities().vehicle]?.attributes;
+      const points = [
+        ...decodeRoute(route),
+        ...(destination.attributes.stops ?? []).map((s) => [s.latitude, s.longitude]),
+      ];
+      if (typeof location?.latitude === "number") {
+        points.push([location.latitude, location.longitude]);
+      }
+      return points.filter(([lat, lng]) => typeof lat === "number" && typeof lng === "number");
+    }
+
+    /**
+     * Padding for fitting the map, in pixels, so what's fitted isn't under the
+     * search box at the top or the trip's sheet at the bottom.
+     */
+    _clearOfCovers() {
+      const root = this.shadowRoot;
+      const top = root?.querySelector(".top");
+      const box = root?.querySelector(".box");
+      const sheet = root?.querySelector(".sheet");
+      const padding = {
+        top: top && !top.hidden && box ? top.offsetTop + box.offsetHeight + 10 : 0,
+        // The stops' list covers the map anyway: fitted as if it were closed
+        bottom: sheet && !sheet.hidden && !this._editing ? sheet.offsetHeight + 20 : 0,
+      };
+      // A small map keeps some room to fit in, or the map can't fit at all
+      const room = (root?.querySelector(".map")?.offsetHeight ?? 0) - 80;
+      const covered = padding.top + padding.bottom;
+      if (covered > room) {
+        const scale = Math.max(room, 0) / covered;
+        padding.top = Math.floor(padding.top * scale);
+        padding.bottom = Math.floor(padding.bottom * scale);
+      }
+      return padding;
+    }
+
+    /** Fitting the whole route: clear of the covers, with a small margin. */
+    _routeFit(options = {}) {
+      const padding = this._clearOfCovers();
+      // The vehicle's marker stands about 50px above its location (34px plus
+      // its tail), so it isn't tucked under the search box at the top
+      if (padding.top) padding.top += 50;
+      return { ...options, pad: 0.1, padding };
+    }
+
+    /** The whole-route button: with a route drawn, while the stops aren't listed. */
+    _showOverview() {
+      const button = this.shadowRoot?.querySelector(".overview");
+      if (!button) return;
+      const map = this.shadowRoot.querySelector(".map");
+      button.hidden = Boolean(this._editing) || !this._routeHandles?.length || map.hidden;
     }
 
     _removeRouteLayer() {
