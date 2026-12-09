@@ -229,3 +229,10 @@ def test_restored_values_dont_limit_controls() -> None:
     )
     assert not drop_tailgate.available(coor)
     assert not charge_port.can_close(coor)
+
+
+def test_departed_vehicles_are_forgotten(saved: SavedVehicleState) -> None:
+    """Only the account's current vehicles keep their saved state."""
+    saved.async_keep_only(["other-vehicle"])
+    assert saved.get("V") == {}
+    assert saved._store._data == {}

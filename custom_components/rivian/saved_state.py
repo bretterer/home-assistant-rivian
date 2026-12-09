@@ -83,6 +83,14 @@ class SavedVehicleState:
         if changed:
             self._store.async_delay_save(lambda: self._vehicles, SAVE_DELAY)
 
+    @callback
+    def async_keep_only(self, vehicle_ids: Collection[str]) -> None:
+        """Forget the saved state of vehicles not among these."""
+        if gone := self._vehicles.keys() - set(vehicle_ids):
+            for vehicle_id in gone:
+                del self._vehicles[vehicle_id]
+            self._store.async_delay_save(lambda: self._vehicles, SAVE_DELAY)
+
     async def async_save(self) -> None:
         """Save now, such as on unload, rather than after the delay."""
         await self._store.async_save(self._vehicles)

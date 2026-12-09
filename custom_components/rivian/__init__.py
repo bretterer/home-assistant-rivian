@@ -143,6 +143,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: RivianConfigEntry) -> bo
 
     saved_state = SavedVehicleState(hass, entry.entry_id)
     await saved_state.async_load()
+    # vehicles no longer on the account
+    saved_state.async_keep_only(vehicles)
 
     vehicle_coordinators: dict[str, VehicleCoordinator] = {}
     for vehicle_id in vehicles:
@@ -370,17 +372,29 @@ async def async_unload_entry(hass: HomeAssistant, entry: RivianConfigEntry) -> b
 async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
     """Handle removal of an entry.
 
+    Cleans up at Rivian first, then deletes the saved vehicle state, so the
+    local file never stands in the way of the vehicle-side cleanup.
+    """
+    try:
+        await _async_remove_from_rivian(hass, entry)
+    finally:
+        try:
+            await async_remove_saved_state(hass, entry.entry_id)
+        except OSError as err:
+            _LOGGER.warning(
+                "Unable to delete entry %s's saved vehicle state: %s",
+                entry.entry_id,
+                err,
+            )
+
+
+async def _async_remove_from_rivian(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """Undo what the entry set up at Rivian.
+
     Deletes HA's temporary precondition schedules, which nothing would delete once
     the integration is gone, so they'd precondition again every week, then
     disenrolls the phone.
     """
-    try:
-        await async_remove_saved_state(hass, entry.entry_id)
-    except OSError as err:
-        # the remote cleanup matters more than a leftover file
-        _LOGGER.warning(
-            "Unable to delete entry %s's saved vehicle state: %s", entry.entry_id, err
-        )
     client = get_rivian_api_from_entry(hass, entry)
     coordinator = UserCoordinator(
         hass=hass, config_entry=entry, client=client, include_phones=True
