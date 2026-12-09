@@ -65,11 +65,15 @@ def test_user_vehicle_without_nickname_named_by_model() -> None:
         "vehicles": [
             {"id": "named", "name": "Truck", "vehicle": {"model": "R1T"}},
             {"id": "unnamed", "name": None, "vehicle": {"model": "R2"}},
+            {"id": "empty", "name": "", "vehicle": {"model": "R1S"}},
+            {"id": "missing", "vehicle": {"model": "R1T"}},
         ]
     }
     vehicles = user.get_vehicles()
     assert vehicles["named"]["name"] == "Truck"
     assert vehicles["unnamed"]["name"] == "R2"
+    assert vehicles["empty"]["name"] == "R1S"
+    assert vehicles["missing"]["name"] == "R1T"
 
 
 def test_control_unavailable_once_key_unenrolled() -> None:
