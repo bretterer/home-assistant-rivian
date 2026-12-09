@@ -34,8 +34,9 @@ def test_wifi_mac_address_is_a_connection(mac: str) -> None:
 
 
 def test_no_connection_without_a_mac_address() -> None:
-    # Left unset, so the device registry keeps any connections it has
-    assert not isinstance(device_info({}).connections, set)
+    # Left out, not set to None, so the device registry keeps any connections it
+    # has (the tests' DeviceInfo is a dict)
+    assert "connections" not in device_info({})
 
 
 @pytest.mark.parametrize(
