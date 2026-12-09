@@ -6,6 +6,11 @@ on:
     branches:
       - main
 
+# A new push to a branch or pull request cancels its run still in progress.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   lint_and_test:
     name: Lint and Test
@@ -14,15 +19,18 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@v7
 
-      - name: Set up Python
-        uses: actions/setup-python@v7
+      # uv installs much faster than pip, and its cache keeps wheels built
+      # from source (habluetooth) between runs.
+      - name: Set up uv and Python
+        uses: astral-sh/setup-uv@v10.4.2
         with:
           python-version: "3.14"
+          activate-environment: true
+          enable-cache: true
+          cache-dependency-glob: requirements.txt
 
       - name: Install dependencies
-        run: |
-          pip install -r requirements.txt
-          pip install pytest
+        run: uv pip install -r requirements.txt pytest
 
       - name: Lint with ruff
         run: ruff check custom_components/ tests/
