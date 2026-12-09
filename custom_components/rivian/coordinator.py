@@ -20,7 +20,6 @@ from rivian import Rivian, VehicleCommand
 from rivian.exceptions import (
     RivianApiException,
     RivianApiRateLimitError,
-    RivianExpiredTokenError,
     RivianUnauthenticated,
 )
 from rivian.parallax import (
@@ -221,10 +220,6 @@ class RivianDataUpdateCoordinator(DataUpdateCoordinator[T], ABC, Generic[T]):
                 return result
             resp.raise_for_status()
 
-        except RivianExpiredTokenError:
-            _LOGGER.info("Rivian token expired, refreshing")
-            await self.api.create_csrf_token()
-            return await self._async_update_data()
         except RivianApiRateLimitError as err:
             _LOGGER.error("Rate limit being enforced: %s", err, exc_info=1)
             self._set_update_interval()
