@@ -172,7 +172,8 @@ class RivianVehicleControlEntity(RivianVehicleEntity):
         phone_info = user.get_enrolled_phone_data(
             self._config_entry.options.get("public_key")
         )
-        self._available = self.coordinator.has_paired_phone(
+        # not enrolled any more, such as once the key is removed in the Rivian app
+        self._available = bool(phone_info) and self.coordinator.has_paired_phone(
             phone_info[1].get(self.coordinator.vehicle_id)
         )
 
