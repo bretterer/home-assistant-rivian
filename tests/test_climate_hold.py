@@ -199,6 +199,28 @@ async def test_lost_hold_resent_once_the_vehicle_wakes(
     coor.unsubscribe.assert_called_once()
 
 
+@pytest.mark.parametrize("superseded", [False, True])
+async def test_resend_checked_again_just_before_sending(superseded: bool) -> None:
+    """A hold stopped or replaced while its resend subscribes isn't sent again."""
+    coor = holding([FAILED, None], WAKES)
+    original = coor.send_parallax_command.side_effect
+    sent: list[Any] = []
+
+    async def send(*args: Any, still_wanted: Any = None, **kwargs: Any) -> None:
+        if still_wanted:
+            await asyncio.sleep(0)  # subscribing to the command's state
+            if superseded:
+                coor.cancel_climate_hold_resend()
+            if not still_wanted():
+                return
+        sent.append(args)
+        await original(*args, **kwargs)
+
+    coor.send_parallax_command.side_effect = send
+    await coor.start_climate_hold()
+    assert len(sent) == (1 if superseded else 2)
+
+
 async def test_resend_waits_for_a_hold_still_starting_up() -> None:
     """A hold still restarting after the first wait is waited out, then resent."""
     coor = holding([None, None], [*WAKES, RESTARTS[0]])
