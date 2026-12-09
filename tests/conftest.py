@@ -856,6 +856,16 @@ def _setup_mock_environment() -> None:
 
         comp_mod.cover.CoverEntityFeature = CoverEntityFeature  # type: ignore[attr-defined]
 
+        # update: the feature flags RivianUpdateEntity combines at import
+        class UpdateEntityFeature(IntFlag):
+            """Mock UpdateEntityFeature."""
+
+            INSTALL = 1
+            PROGRESS = 4
+            RELEASE_NOTES = 16
+
+        comp_mod.update.UpdateEntityFeature = UpdateEntityFeature  # type: ignore[attr-defined]
+
         class ClimateEntityFeature(IntFlag):
             TARGET_TEMPERATURE = 1
             PRESET_MODE = 16

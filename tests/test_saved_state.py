@@ -5,11 +5,11 @@ from __future__ import annotations
 import asyncio
 from datetime import UTC, datetime
 from typing import Any
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from custom_components.rivian import const, coordinator, cover, lock
+from custom_components.rivian import const, coordinator, cover, lock, update
 from custom_components.rivian.binary_sensor import RivianBinarySensorEntity
 from custom_components.rivian.saved_state import SavedVehicleState
 
@@ -167,3 +167,31 @@ def test_entities_show_assumed_state(saved: SavedVehicleState) -> None:
 
     parallax(coor, {"doorFrontLeftClosed": "open", "closureFrunkClosed": "closed"})
     assert not binary("door_front_left_closed").assumed_state
+
+
+def test_restored_status_doesnt_offer_install() -> None:
+    """A saved ready-to-install status is shown, but can't start an install."""
+    state = SavedVehicleState(MagicMock(), "E")
+    state._vehicles = {"V": {"otaStatus": {"value": "ready_to_install"}}}
+    coor = make_coordinator(state)
+    coor.data = {"gearStatus": {"value": "park"}, "otaCurrentVersion": {"value": "1"}}
+    coor._restore_saved_fields()
+    coor.send_vehicle_command = AsyncMock()
+    vehicle = {"id": "V", "vin": "VIN", "name": "Truck", "model": "R1T"}
+    with patch.object(update, "has_vehicle_control", return_value=True):
+        software = update.RivianUpdateEntity(
+            coor, MagicMock(), update.UPDATE_DESCRIPTION, vehicle
+        )
+
+    assert software.assumed_state
+    assert not software.supported_features & update.Feature.INSTALL
+    with pytest.raises(update.RivianBadRequestError, match="not reported yet"):
+        asyncio.run(software.async_install(None, False))
+    coor.send_vehicle_command.assert_not_awaited()
+
+    # reported by the vehicle, it can
+    parallax(coor, {"otaStatus": "ready_to_install"}, rvm="ota.deployment.state")
+    assert not software.assumed_state
+    assert software.supported_features & update.Feature.INSTALL
+    asyncio.run(software.async_install(None, False))
+    coor.send_vehicle_command.assert_awaited_once()

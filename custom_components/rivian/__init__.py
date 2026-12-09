@@ -357,7 +357,11 @@ async def async_unload_entry(hass: HomeAssistant, entry: RivianConfigEntry) -> b
             _LOGGER.exception("Error stopping vehicle %s", coordinator.vehicle_id)
     if data.saved_state:
         # now, so a reload reads what was last reported
-        await data.saved_state.async_save()
+        try:
+            await data.saved_state.async_save()
+        except Exception:
+            # the client still closes
+            _LOGGER.exception("Error saving the vehicle state")
     await data.api.close()
     return True
 
