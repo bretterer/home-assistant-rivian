@@ -54,6 +54,11 @@ Home Assistant instance running and already configured with the included
 [`.devcontainer/configuration.yaml`](./.devcontainer/configuration.yaml)
 file.
 
+To change [rivian-python-client](https://github.com/bretterer/rivian-python-client)
+along with the integration, clone it next to this repository and pick the
+"local rivian-python-client" container. See
+[`.devcontainer/README.md`](./.devcontainer/README.md#working-on-rivian-python-client-at-the-same-time).
+
 ## License
 
 By contributing, you agree that your contributions will be licensed under its Apache License.

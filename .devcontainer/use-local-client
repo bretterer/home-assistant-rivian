@@ -1,0 +1,44 @@
+#!/usr/bin/env bash
+# Installs the rivian-python-client checkout mounted at /workspaces/rivian-python-client
+# (the local-client devcontainer mounts ../rivian-python-client there) in editable
+# mode, so changes to the client take effect when Home Assistant restarts.
+#
+# It's installed under the version the manifest pins: Home Assistant then sees its
+# requirement met and doesn't replace it with that release from PyPI. Run this again
+# after the manifest's pin changes, or when the client gains a dependency.
+
+set -e
+
+CLIENT_DIR="${RIVIAN_CLIENT_DIR:-/workspaces/rivian-python-client}"
+
+cd "$(dirname "$0")/.."
+
+if [ ! -f "$CLIENT_DIR/pyproject.toml" ]; then
+    echo "No rivian-python-client checkout at $CLIENT_DIR." >&2
+    echo "Reopen in the 'local rivian-python-client' container, with the client cloned next to this repo." >&2
+    exit 1
+fi
+
+PIN=$(python3 - <<'PY'
+import json
+
+with open("custom_components/rivian/manifest.json") as file:
+    requirements = json.load(file)["requirements"]
+print(next(r.split("==")[1] for r in requirements if r.startswith("rivian-python-client")))
+PY
+)
+
+# uv-dynamic-versioning, the client's version plugin, takes the version from here
+# instead of from git
+UV_DYNAMIC_VERSIONING_BYPASS="$PIN" python3 -m pip install --editable "$CLIENT_DIR[ble]"
+
+python3 - "$CLIENT_DIR" <<'PY'
+import sys
+from importlib.metadata import version
+
+import rivian
+
+print(f"rivian-python-client {version('rivian-python-client')} from {rivian.__file__}")
+if not rivian.__file__.startswith(sys.argv[1]):
+    sys.exit("The local client isn't the one Python imports")
+PY
