@@ -1616,6 +1616,14 @@ class VehicleCoordinator(RivianDataUpdateCoordinator[dict[str, Any]]):
         """Return True if any of the fields shows a saved value."""
         return not self.assumed_fields.isdisjoint(keys)
 
+    def reported(self, key: str) -> Any | None:
+        """Get a value the vehicle reported, not one saved before a restart.
+
+        For deciding which controls to offer, which a saved value doesn't
+        change either way.
+        """
+        return None if key in self.assumed_fields else self.get(key)
+
     @callback
     def _process_parallax_data(self, data: dict[str, Any]) -> None:
         """Process incoming Parallax subscription messages."""

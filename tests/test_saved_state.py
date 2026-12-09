@@ -9,7 +9,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from custom_components.rivian import const, coordinator, cover, lock, update
+from custom_components.rivian import button, const, coordinator, cover, lock, update
 from custom_components.rivian.binary_sensor import RivianBinarySensorEntity
 from custom_components.rivian.saved_state import SavedVehicleState
 
@@ -195,3 +195,37 @@ def test_restored_status_doesnt_offer_install() -> None:
     assert software.supported_features & update.Feature.INSTALL
     asyncio.run(software.async_install(None, False))
     coor.send_vehicle_command.assert_awaited_once()
+
+
+def test_restored_values_dont_limit_controls() -> None:
+    """A saved open tailgate or plugged-in charge port doesn't hide controls."""
+    state = SavedVehicleState(MagicMock(), "E")
+    state._vehicles = {
+        "V": {
+            "closureTailgateClosed": {"value": "open"},
+            "closureChargePortDoorNextAction": {"value": "close_not_available"},
+        }
+    }
+    coor = make_coordinator(state)
+    coor._restore_saved_fields()
+    drop_tailgate, *_ = (
+        d for ds in button.BUTTONS.values() for d in ds if d.key == "drop_tailgate"
+    )
+    charge_port, *_ = (
+        d for ds in cover.COVERS.values() for d in ds if d.key == "charge_port"
+    )
+
+    # shown, as for the binary sensors and the cover's state
+    assert coor.get("closureTailgateClosed") == "open"
+    assert drop_tailgate.available(coor)
+    assert charge_port.can_close(coor)
+
+    parallax(
+        coor,
+        {
+            "closureTailgateClosed": "open",
+            "closureChargePortDoorNextAction": "close_not_available",
+        },
+    )
+    assert not drop_tailgate.available(coor)
+    assert not charge_port.can_close(coor)

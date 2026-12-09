@@ -83,7 +83,8 @@ COVERS: Final[dict[str | None, tuple[RivianCoverEntityDescription, ...]]] = {
                 coor.get("closureChargePortDoorNextAction") == "closing"
             ),
             can_close=lambda coor: (
-                coor.get("closureChargePortDoorNextAction") != "close_not_available"
+                coor.reported("closureChargePortDoorNextAction")
+                != "close_not_available"
             ),
             state_fields=("chargePortState", "closureChargePortDoorNextAction"),
             close_cover=lambda coor: coor.send_vehicle_command(

@@ -131,9 +131,7 @@ class RivianUpdateEntity(RivianVehicleEntity, UpdateEntity):
 
         Not from a status saved before a restart, which is only shown.
         """
-        return self._get_value(
-            "otaStatus"
-        ) in READY_FOR_INSTALL and not self.coordinator.is_assumed("otaStatus")
+        return self.coordinator.reported("otaStatus") in READY_FOR_INSTALL
 
     @property
     def supported_features(self) -> Feature:

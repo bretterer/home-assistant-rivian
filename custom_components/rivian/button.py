@@ -51,7 +51,7 @@ BUTTONS: Final[dict[str | None, tuple[RivianButtonEntityDescription, ...]]] = {
             key="drop_tailgate",
             translation_key="drop_tailgate",
             available=lambda coordinator: (
-                coordinator.get("closureTailgateClosed") != "open"
+                coordinator.reported("closureTailgateClosed") != "open"
             ),
             press_fn=lambda coordinator: coordinator.send_vehicle_command(
                 command=VehicleCommand.OPEN_LIFTGATE_UNLATCH_TAILGATE
