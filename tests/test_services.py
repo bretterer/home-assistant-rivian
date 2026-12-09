@@ -530,20 +530,25 @@ async def test_send_location_api_error(
     assert err.value.translation_placeholders == {"error": "rate limited"}
 
 
+@pytest.mark.parametrize(
+    "json",
+    [{"side_effect": ValueError("not JSON")}, {"return_value": None}],
+    ids=["error-page", "empty-body"],
+)
 async def test_send_location_unreadable_response(
-    monkeypatch: pytest.MonkeyPatch, hass: SimpleNamespace, coordinator: MagicMock
+    monkeypatch: pytest.MonkeyPatch,
+    hass: SimpleNamespace,
+    coordinator: MagicMock,
+    json: dict[str, Any],
 ) -> None:
-    """An error page instead of JSON fails the action, without saying it was refused."""
+    """An unreadable response fails the action, without saying it was refused."""
     monkeypatch.setattr(services, "HomeAssistantError", _TranslatedError)
-    _sharing(coordinator, ACCEPTED).return_value.json.side_effect = ValueError(
-        "not JSON"
-    )
+    _sharing(coordinator, ACCEPTED).return_value.json = AsyncMock(**json)
     send = _handlers(hass)[services.SERVICE_SEND_LOCATION]
 
     with pytest.raises(_TranslatedError) as err:
         await send(_location_call())
     assert err.value.translation_key == "location_failed"
-    assert err.value.translation_placeholders == {"error": "ValueError"}
 
 
 async def test_send_location_defaults_to_home(

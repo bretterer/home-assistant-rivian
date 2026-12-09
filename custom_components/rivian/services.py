@@ -448,8 +448,11 @@ def async_setup_services(hass: HomeAssistant) -> None:
             response = await coordinator.api.send_location_to_vehicle(
                 coordinator.vehicle_id, location
             )
-            data = (await response.json()).get("data") or {}
-        except (ClientError, ValueError) as err:
+            if not isinstance(body := await response.json(), dict):
+                # such as an empty body
+                raise TypeError("no JSON object")
+            data = body.get("data") or {}
+        except (ClientError, ValueError, TypeError) as err:
             # Such as an error page instead of JSON: Rivian may still have sent it
             raise HomeAssistantError(
                 translation_domain=DOMAIN,

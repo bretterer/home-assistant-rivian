@@ -121,6 +121,21 @@ async def test_empty_list_expected_once_the_last_delete_is_accepted(
     assert not coordinator._expect_empty_schedules
 
 
+@pytest.mark.parametrize("schedules", [[{"id": "S1"}], []], ids=["changed", "gone"])
+async def test_update_skipped_unless_still_wanted(schedules: list[Any]) -> None:
+    """A schedule that no longer passes only_if, or is gone, isn't sent."""
+    coordinator = _schedule_coordinator()
+    coordinator._departure_lock = asyncio.Lock()
+    coordinator._departure_schedules = schedules
+    coordinator._ensure_fresh_departure_schedules = AsyncMock()
+    coordinator._departure_schedule_mutation = AsyncMock()
+
+    assert not await coordinator.update_departure_schedule(
+        "S1", {"isEnabled": True}, only_if=lambda _schedule: False
+    )
+    coordinator._departure_schedule_mutation.assert_not_called()
+
+
 @pytest.mark.parametrize("action", ["update", "delete"])
 async def test_schedule_changes_need_the_list(
     monkeypatch: pytest.MonkeyPatch, action: str
