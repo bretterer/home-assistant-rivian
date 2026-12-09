@@ -139,6 +139,17 @@ def test_older_parallax_speed_is_ignored(coor: coordinator.VehicleCoordinator) -
     assert coor.data["gnssLocation"]["latitude"] == 40.2
 
 
+def test_impossible_parallax_speed_is_ignored(
+    coor: coordinator.VehicleCoordinator,
+) -> None:
+    parallax_fix(coor, T0, speed=10.0)
+
+    parallax_fix(coor, T0 + timedelta(minutes=1), lat=40.3, speed=80.02)
+
+    assert coor.data["gnssSpeed"]["value"] == 10.0
+    assert coor.data["gnssLocation"]["latitude"] == 40.3
+
+
 def test_newer_parallax_fix_replaces_graphql(
     coor: coordinator.VehicleCoordinator,
 ) -> None:
@@ -151,15 +162,21 @@ def test_newer_parallax_fix_replaces_graphql(
 
 
 def navigation_fix(
-    coor: coordinator.VehicleCoordinator, at: datetime, lat: float
+    coor: coordinator.VehicleCoordinator,
+    at: datetime,
+    lat: float,
+    speed: float = 25.0,
 ) -> None:
     """Deliver a trip_progress fix taken at `at`, received then."""
     with patch.object(coordinator.dt_util, "utcnow", return_value=at):
-        navigation_fix_resent(coor, at, lat)
+        navigation_fix_resent(coor, at, lat, speed)
 
 
 def navigation_fix_resent(
-    coor: coordinator.VehicleCoordinator, at: datetime, lat: float
+    coor: coordinator.VehicleCoordinator,
+    at: datetime,
+    lat: float,
+    speed: float = 25.0,
 ) -> None:
     """Deliver a trip_progress fix taken at `at`, received at the current time."""
     decoded = {
@@ -167,7 +184,7 @@ def navigation_fix_resent(
         "latitude": lat,
         "longitude": -111.7,
         "locationTime": at,
-        "speed": 25.0,
+        "speed": speed,
         "bearing": 180.0,
     }
     message = {
@@ -207,6 +224,25 @@ def test_parallax_position_is_ignored_while_navigating(
     assert coor.data["gnssLocation"]["latitude"] == 40.12
     assert coor.data["gnssLocation"]["timeStamp"] == T0 + timedelta(seconds=10)
     assert coor.data["gnssSpeed"]["value"] == 20.0
+
+
+def test_impossible_navigation_speed_is_ignored(
+    coor: coordinator.VehicleCoordinator,
+) -> None:
+    """Seen on a Gen 1 R1S (#397): one fix mid-drive said 231.57 m/s, while
+    its position and bearing were fine. The speed before it stays; the next
+    fix's speed is used again."""
+    navigating(coor)
+
+    navigation_fix(coor, T0 + timedelta(seconds=15), lat=40.13, speed=231.57)
+
+    assert coor.data["gnssLocation"]["latitude"] == 40.13
+    assert coor.data["gnssSpeed"]["value"] == 25.0
+    assert coor.data["gnssBearing"]["value"] == 180.0
+
+    navigation_fix(coor, T0 + timedelta(seconds=20), lat=40.14, speed=7.2)
+
+    assert coor.data["gnssSpeed"]["value"] == 7.2
 
 
 def test_graphql_position_is_ignored_while_navigating(

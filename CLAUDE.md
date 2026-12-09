@@ -73,7 +73,7 @@ The vehicle doesn't report an outside temperature. With the `weather_lookups` op
 
 1. Vehicle state comes via WebSocket subscriptions (not polling)
 2. `VehicleCoordinator._process_parallax_data()` decodes Parallax messages with `rivian.parallax`, routes charging fields to the `ChargingCoordinator` and merges the rest into vehicle state; `_process_new_data()` does the same for the GraphQL subscription
-3. Invalid sensor values are filtered out using `INVALID_SENSOR_STATES`; the `PARALLAX_*` constants in `const.py` cover fields Parallax leaves out or sends as None
+3. Invalid sensor values are filtered out using `INVALID_SENSOR_STATES`; the `PARALLAX_*` constants in `const.py` cover fields Parallax leaves out or sends as None; a position fix's speed over `MAX_PLAUSIBLE_SPEED` (`coordinator.py`) is dropped, keeping the previous one
 4. Entities read values via `coordinator.get(field_name)`
 
 ### Vehicle Control

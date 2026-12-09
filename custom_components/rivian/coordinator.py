@@ -129,6 +129,10 @@ PRECONDITION_RETRY_SECONDS = 5 * 60
 # Max age of a navigation location fix to use (trip_progress resends its last
 # fix long after navigation ends)
 NAVIGATION_FIX_MAX_AGE = timedelta(minutes=5)
+# Fastest believable speed in a position fix, in m/s (~157 mph): faster than any
+# R1 or R2 can go. A fix now and then carries an impossible speed (#397), which
+# would otherwise stay in the speed sensor's statistics as the day's maximum
+MAX_PLAUSIBLE_SPEED = 70
 # Fields set from the newest position fix (GNSS or navigation)
 GNSS_FIX_FIELDS = ("gnssLocation", "gnssSpeed", "gnssBearing")
 # GraphQL sends a position fix every few seconds while driving, where Parallax's
@@ -1608,6 +1612,8 @@ class VehicleCoordinator(RivianDataUpdateCoordinator[dict[str, Any]]):
         While navigation's fixes keep coming, they set the position alone: the
         other sources' fix can be older than its time says, so a newer time
         doesn't mean a newer position.
+
+        A speed over MAX_PLAUSIBLE_SPEED is dropped, keeping the previous one.
         """
         fix = {k: clean.pop(k) for k in GNSS_FIX_FIELDS if k in clean}
         source = "Parallax GNSS"
@@ -1641,6 +1647,15 @@ class VehicleCoordinator(RivianDataUpdateCoordinator[dict[str, Any]]):
             fix.pop("gnssBearing", None)
         elif new_time:
             self._motion_fix_time = new_time
+        if (speed := fix.get("gnssSpeed")) and speed > MAX_PLAUSIBLE_SPEED:
+            # Keeps the previous speed
+            del fix["gnssSpeed"]
+            _LOGGER.debug(
+                "Vehicle %s %s fix's speed of %s m/s ignored as impossible",
+                self.vehicle_id,
+                source,
+                speed,
+            )
         current = self._current_data().get("gnssLocation") or {}
         shown = not (
             (current_time := current.get("timeStamp"))
