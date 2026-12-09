@@ -523,6 +523,8 @@ def async_update_pair_issue(
         hass,
         DOMAIN,
         issue_id,
+        # Removed with the entry, even when removing it can't reach Rivian
+        config_entry_id=entry.entry_id,
         data={
             "entry_id": entry.entry_id,
             "vehicle_id": vehicle_id,

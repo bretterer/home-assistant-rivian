@@ -446,6 +446,8 @@ def test_pair_issue_while_unconfirmed(
     kwargs = create.call_args.kwargs
     assert kwargs["translation_key"] == translation_key
     assert kwargs["data"]["unconfirmed"] is unconfirmed
+    # Linked to the entry, so Home Assistant removes it with the entry
+    assert kwargs["config_entry_id"] == "entry"
 
 
 def test_pair_issue_is_per_entry(monkeypatch: pytest.MonkeyPatch) -> None:
