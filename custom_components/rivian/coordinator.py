@@ -895,6 +895,9 @@ class VehicleCoordinator(RivianDataUpdateCoordinator[dict[str, Any]]):
             # merging stale data. Only an authoritative payload (in
             # _process_departure_schedules) clears the flag.
             self._departure_stale = True
+            # nor is an empty list held from before or during it: refused, it's not
+            # real, and accepted, the refresh replaces it
+            self._cancel_empty_list_hold()
         if (succeeded := departure_mutation_succeeded(data, key)) is not True:
             # Only an explicit failure means nothing was written; no result, such
             # as partial data with an error, may follow a write that took effect

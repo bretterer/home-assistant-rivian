@@ -95,8 +95,11 @@ async def test_empty_list_expected_once_the_last_delete_is_accepted(
     coordinator._ensure_fresh_departure_schedules = AsyncMock()
     expected: list[bool] = []
 
+    held = MagicMock()
+
     async def request() -> MagicMock:
         expected.append(coordinator._expect_empty_schedules)
+        coordinator._empty_list_hold = held  # an empty list came meanwhile
         return MagicMock(
             json=AsyncMock(
                 return_value={"data": {"deleteDepartureSchedule": {"success": success}}}
@@ -119,6 +122,9 @@ async def test_empty_list_expected_once_the_last_delete_is_accepted(
     # held while pending; expected for the refresh only once Rivian accepted it
     assert expected == ([False, True] if success else [False])
     assert not coordinator._expect_empty_schedules
+    # nor is the empty list that came meanwhile used once its hold is up
+    held.assert_called_once_with()
+    assert coordinator._empty_list_hold is None
 
 
 @pytest.mark.parametrize("schedules", [[{"id": "S1"}], []], ids=["changed", "gone"])

@@ -531,15 +531,24 @@ async def test_send_location_api_error(
 
 
 @pytest.mark.parametrize(
-    "json",
-    [{"side_effect": ValueError("not JSON")}, {"return_value": None}],
-    ids=["error-page", "empty-body"],
+    ("json", "error"),
+    [
+        ({"side_effect": ValueError("not JSON")}, "ValueError"),
+        ({"return_value": None}, "TypeError"),
+        # the client reads the response itself, and fails on a null one
+        (
+            {"side_effect": AttributeError("'NoneType' object has no attribute 'get'")},
+            "AttributeError",
+        ),
+    ],
+    ids=["error-page", "empty-body", "null-in-client"],
 )
 async def test_send_location_unreadable_response(
     monkeypatch: pytest.MonkeyPatch,
     hass: SimpleNamespace,
     coordinator: MagicMock,
     json: dict[str, Any],
+    error: str,
 ) -> None:
     """An unreadable response fails the action, without saying it was refused."""
     monkeypatch.setattr(services, "HomeAssistantError", _TranslatedError)
@@ -549,6 +558,7 @@ async def test_send_location_unreadable_response(
     with pytest.raises(_TranslatedError) as err:
         await send(_location_call())
     assert err.value.translation_key == "location_failed"
+    assert err.value.translation_placeholders == {"error": error}
 
 
 async def test_send_location_defaults_to_home(
