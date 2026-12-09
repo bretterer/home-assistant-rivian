@@ -131,6 +131,9 @@ def test_newer_fix_with_impossible_speed(
     gnss_fix(coor, T0 + timedelta(minutes=1), speed=80.02)
 
     assert coor.get("gnssSpeed") == 12.5
+    # nor is a negative one a speed
+    gnss_fix(coor, T0 + timedelta(minutes=2), speed=-100.0)
+    assert coor.get("gnssSpeed") == 12.5
     assert coor.gnss_error("speed") is None
     assert coor.gnss_error("bearing") == ERROR["bearing"]
 

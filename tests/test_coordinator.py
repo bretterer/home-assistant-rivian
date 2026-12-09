@@ -33,6 +33,8 @@ def _schedule_coordinator() -> VehicleCoordinator:
     coordinator._expect_empty_schedules = False
     coordinator._empty_list_hold = None
     coordinator._departure_failure_logged = False
+    coordinator._departure_retry = None
+    coordinator._departure_retry_delay = coordinator_module.DEPARTURE_RETRY_MIN
     coordinator._departure_subscription = 0
     return coordinator
 
@@ -385,8 +387,11 @@ def _failing_subscription(subscription: int) -> tuple[VehicleCoordinator, AsyncM
     coordinator._departure_subscribe_lock = asyncio.Lock()
     coordinator._departure_subscription = subscription
     coordinator._departure_failure_logged = False
+    coordinator._departure_retry = None
+    coordinator._departure_retry_delay = coordinator_module.DEPARTURE_RETRY_MIN
     coordinator._empty_list_hold = None
     coordinator._departure_stale = False
+    coordinator._shutting_down = False
     unsubscribe = AsyncMock()
     coordinator._unsub_departure_handler = unsubscribe
     coordinator.hass = MagicMock()
@@ -399,8 +404,16 @@ def _failing_subscription(subscription: int) -> tuple[VehicleCoordinator, AsyncM
     return coordinator, unsubscribe
 
 
-async def test_failed_departure_subscription_is_retried() -> None:
-    """A subscription Rivian ended is dropped, so the next refresh subscribes again."""
+async def test_failed_departure_subscription_is_retried(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A subscription Rivian ended is dropped and subscribed to again later.
+
+    On a timer of its own, as the vehicle's pushed updates keep putting off the
+    refresh while it's awake. Backing off, until schedules arrive again.
+    """
+    call_later = MagicMock()
+    monkeypatch.setattr(coordinator_module, "async_call_later", call_later)
     coordinator, unsubscribe = _failing_subscription(1)
 
     coordinator._departure_subscription_failed(1, {"payload": [{"message": "nope"}]})
@@ -408,6 +421,26 @@ async def test_failed_departure_subscription_is_retried() -> None:
 
     unsubscribe.assert_awaited_once()
     assert coordinator._unsub_departure_handler is None
+    assert call_later.call_args.args[1] == coordinator_module.DEPARTURE_RETRY_MIN
+    assert coordinator._departure_retry is call_later.return_value
+
+    # still failing: retried again, later
+    coordinator._subscribe_departure_schedules = AsyncMock(
+        side_effect=coordinator._schedule_departure_retry
+    )
+    await call_later.call_args.args[2](None)
+    assert call_later.call_count == 2
+    assert call_later.call_args.args[1] == 2 * coordinator_module.DEPARTURE_RETRY_MIN
+
+    # the feed works again: no more retries, and the next failure starts over
+    coordinator._departure_schedules = None
+    coordinator._expect_empty_schedules = False
+    coordinator._apply_departure_schedules = MagicMock()
+    coordinator._cancel_empty_list_hold = MagicMock()
+    _received(coordinator, [{"id": "S1"}])
+    call_later.return_value.assert_called_once()  # cancelled
+    assert coordinator._departure_retry is None
+    assert coordinator._departure_retry_delay == coordinator_module.DEPARTURE_RETRY_MIN
 
 
 async def test_earlier_subscription_error_keeps_the_new_one() -> None:
@@ -544,6 +577,24 @@ async def test_ending_the_feed_retires_its_state(
 
     timers.calls[0][2].assert_called_once()  # cancelled
     assert coordinator._departure_schedules == [{"id": "a"}]
+    assert coordinator._departure_stale
+
+
+async def test_ending_the_feed_marks_a_confirmed_list_stale(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With no more updates, the next read-modify-write gets a fresh list."""
+    coordinator, _ = _held_coordinator(monkeypatch)
+    coordinator._departure_subscribe_lock = asyncio.Lock()
+    coordinator._unsub_departure_handler = AsyncMock()
+    for name in ("_unsub_parallax", "_unsub_handler", "_unsub_location"):
+        setattr(coordinator, name, None)
+    coordinator.api = MagicMock(_ws_monitor=None)
+
+    _received(coordinator, [{"id": "b"}])
+    assert not coordinator._departure_stale
+
+    await coordinator._unsubscribe()
     assert coordinator._departure_stale
 
 

@@ -103,6 +103,7 @@ def _coordinator(
     coordinator._precondition_cleanup_lock = asyncio.Lock()
     coordinator._precondition_cleanup_failed = False
     coordinator._precondition_timer = None
+    coordinator._departure_retry = None
     coordinator._reconcile_task = None
     coordinator._shutting_down = False
     coordinator._schedule_reconcile = MagicMock()

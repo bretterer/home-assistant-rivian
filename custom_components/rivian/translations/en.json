@@ -1731,6 +1731,9 @@
     "place_without_location": {
       "message": "A place ID needs the place's location"
     },
+    "address_without_place": {
+      "message": "An address needs its place ID and name, from a place search"
+    },
     "location_unknown": {
       "message": "The vehicle's location is unknown"
     },

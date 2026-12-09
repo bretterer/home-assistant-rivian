@@ -540,8 +540,9 @@ async def test_send_location_api_error(
             {"side_effect": AttributeError("'NoneType' object has no attribute 'get'")},
             "AttributeError",
         ),
+        ({"return_value": {"data": ["unexpected"]}}, "AttributeError"),
     ],
-    ids=["error-page", "empty-body", "null-in-client"],
+    ids=["error-page", "empty-body", "null-in-client", "unexpected-data"],
 )
 async def test_send_location_unreadable_response(
     monkeypatch: pytest.MonkeyPatch,
@@ -552,7 +553,11 @@ async def test_send_location_unreadable_response(
 ) -> None:
     """An unreadable response fails the action, without saying it was refused."""
     monkeypatch.setattr(services, "HomeAssistantError", _TranslatedError)
-    _sharing(coordinator, ACCEPTED).return_value.json = AsyncMock(**json)
+    share = _sharing(coordinator, ACCEPTED)
+    if error == "AttributeError" and "side_effect" in json:
+        share.side_effect = json["side_effect"]  # raised by the client's call
+    else:
+        share.return_value.json = AsyncMock(**json)
     send = _handlers(hass)[services.SERVICE_SEND_LOCATION]
 
     with pytest.raises(_TranslatedError) as err:
@@ -600,6 +605,41 @@ def test_send_location_schema_rejects(hass: SimpleNamespace) -> None:
     schema = _register(hass)[1][services.SERVICE_SEND_LOCATION]
     with pytest.raises(vol.Invalid):
         schema({"device_id": "d", "destination": "   "})
+
+
+def test_send_location_schema_takes_a_whole_search_result(
+    hass: SimpleNamespace,
+) -> None:
+    """search_places' drive distance and duration are dropped rather than refused."""
+    schema = _register(hass)[1][services.SERVICE_SEND_LOCATION]
+    call = {
+        "device_id": "d",
+        "place_id": "p",
+        "name": "REI",
+        "address": "1 Main St",
+        "drive_distance": 1200,
+        "drive_duration": 300,
+    }
+    assert schema(call) == {
+        "device_id": "d",
+        "place_id": "p",
+        "name": "REI",
+        "address": "1 Main St",
+    }
+
+
+async def test_send_location_address_needs_its_place(
+    monkeypatch: pytest.MonkeyPatch, hass: SimpleNamespace, coordinator: MagicMock
+) -> None:
+    """An address alone would be ignored, sending the vehicle home instead."""
+    monkeypatch.setattr(services, "ServiceValidationError", _TranslatedError)
+    share = _sharing(coordinator, ACCEPTED)
+    send = _handlers(hass)[services.SERVICE_SEND_LOCATION]
+
+    with pytest.raises(_TranslatedError) as err:
+        await send(_location_call(address="1 Main St"))
+    assert err.value.translation_key == "address_without_place"
+    share.assert_not_awaited()
 
 
 def test_send_location_schema_takes_a_place_without_an_address(
