@@ -39,7 +39,8 @@ create_departure_schedule:
     temperature:
       selector:
         number:
-          step: 0.5
+          # any: limits in °F, such as 60.8, aren't on a 0.5 step
+          step: any
           mode: box
     front_defrost:
       default: "Off"
@@ -118,7 +119,8 @@ update_departure_schedule:
     temperature:
       selector:
         number:
-          step: 0.5
+          # any: limits in °F, such as 60.8, aren't on a 0.5 step
+          step: any
           mode: box
     front_defrost:
       selector:
@@ -190,7 +192,8 @@ precondition_cabin:
     temperature:
       selector:
         number:
-          step: 0.5
+          # any: limits in °F, such as 60.8, aren't on a 0.5 step
+          step: any
           mode: box
 
 send_location:
