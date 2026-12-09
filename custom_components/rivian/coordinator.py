@@ -263,7 +263,9 @@ class RivianDataUpdateCoordinator(DataUpdateCoordinator[T], ABC, Generic[T]):
             await self.api.close()
             raise ConfigEntryAuthFailed from err
         except RivianApiException as ex:
-            _LOGGER.error("Rivian api exception: %s", ex, exc_info=1)
+            # An error Rivian returned, such as a brief outage: one line, as
+            # the traceback says nothing more
+            _LOGGER.warning("Rivian api exception: %s", ex)
         except Exception as ex:  # pylint: disable=broad-except
             _LOGGER.error(
                 "Unknown Exception while updating Rivian data: %s", ex, exc_info=1
