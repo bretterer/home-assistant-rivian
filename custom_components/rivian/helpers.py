@@ -36,6 +36,7 @@ from .const import (
     DEPARTURE_SCHEDULE_TEMPERATURE_MAXIMUM,
     DEPARTURE_SCHEDULE_TEMPERATURE_MINIMUM,
     DOMAIN,
+    MINUTES_PER_DAY,
     MINUTES_PER_HOUR,
 )
 
@@ -254,6 +255,8 @@ def departure_schedule_summary(
     levels = comfort.get("surfaceHeatVentLevels") or {}
     time = None
     if (minutes := occurrence.get("startsAtMin")) is not None:
+        # wrapped like the schedules' processing, so 1470 is 00:30
+        minutes %= MINUTES_PER_DAY
         time = f"{minutes // MINUTES_PER_HOUR:02d}:{minutes % MINUTES_PER_HOUR:02d}"
     if (temperature := comfort.get("cabinTempCelsius")) is not None:
         temperature = round(

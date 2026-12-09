@@ -477,6 +477,13 @@ def async_setup_services(hass: HomeAssistant) -> None:
                 translation_key="location_failed",
                 translation_placeholders={"error": str(err)},
             ) from err
+        if result is None:
+            # such as partial data with an error, which doesn't say it was refused
+            raise HomeAssistantError(
+                translation_domain=DOMAIN,
+                translation_key="location_failed",
+                translation_placeholders={"error": "no result"},
+            )
         if result != 0:
             raise HomeAssistantError(
                 translation_domain=DOMAIN, translation_key="location_rejected"
