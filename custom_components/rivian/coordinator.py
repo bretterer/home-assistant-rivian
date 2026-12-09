@@ -622,6 +622,8 @@ class VehicleCoordinator(RivianDataUpdateCoordinator[dict[str, Any]]):
         self._climate_hold_requested = False
         # Counts starts only, which a stop gives way to
         self._climate_hold_starts = 0
+        # Stops still being sent, which a newer start can take over
+        self._climate_hold_stops = 0
         # All of the vehicle's charging schedules (entities manage the first);
         # None until fetched successfully
         self._charging_schedules: list[dict[str, Any]] | None = None
@@ -2061,8 +2063,9 @@ class VehicleCoordinator(RivianDataUpdateCoordinator[dict[str, Any]]):
         Without a known power state, the vehicle is taken as awake. It isn't
         sent again once the hold is turned off or started again.
         """
-        # An earlier start, not stopped since, may still come on
-        earlier = self._climate_hold_requested
+        # An earlier start, not stopped since, may still come on. One whose stop
+        # is still being sent too, as this start takes over from that stop
+        earlier = self._climate_hold_requested or self._climate_hold_stops > 0
         self._climate_hold_request += 1
         self._climate_hold_requested = True
         self._climate_hold_starts += 1
@@ -2203,12 +2206,17 @@ class VehicleCoordinator(RivianDataUpdateCoordinator[dict[str, Any]]):
         """Stop a climate hold, and any still waiting to be sent again."""
         self.cancel_climate_hold_resend()
         starts = self._climate_hold_starts
-        await self.send_parallax_command(
-            SET_CLIMATE_HOLD_RVM,
-            encode_climate_hold(False),
-            # a hold started again meanwhile takes over; cancelling a resend doesn't
-            still_wanted=lambda: starts == self._climate_hold_starts,
-        )
+        self._climate_hold_stops += 1
+        try:
+            await self.send_parallax_command(
+                SET_CLIMATE_HOLD_RVM,
+                encode_climate_hold(False),
+                # a hold started again meanwhile takes over; cancelling a resend
+                # doesn't
+                still_wanted=lambda: starts == self._climate_hold_starts,
+            )
+        finally:
+            self._climate_hold_stops -= 1
 
     async def set_climate_hold_duration(self, minutes: int) -> None:
         """Set how long a climate hold lasts."""
