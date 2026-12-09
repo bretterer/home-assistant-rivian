@@ -57,6 +57,9 @@ CREDENTIALS = {
 }
 
 
+REAUTH_ENTRY = MagicMock(data={config_flow.CONF_USERNAME: "driver@example.com"})
+
+
 def _client() -> MagicMock:
     """A client that signs in without a code, as the current API does.
 
@@ -81,21 +84,31 @@ def _client() -> MagicMock:
     return client
 
 
-def _flow(client: MagicMock) -> Any:
+def _flow(client: MagicMock, source: str = "user") -> Any:
     flow = config_flow.RivianFlowHandler()
     flow.hass = MagicMock()
-    flow.hass.config_entries.async_get_entry.return_value = None
-    flow.context = {}
+    flow.source = source
     flow._rivian = client
     flow.async_show_form = MagicMock(
         side_effect=lambda **kwargs: {
             "type": "form",
+            "step_id": kwargs["step_id"],
             "fields": [str(key) for key in kwargs["data_schema"].schema],
             "errors": dict(kwargs.get("errors") or {}),
+            "placeholders": kwargs.get("description_placeholders"),
         }
     )
     flow.async_create_entry = MagicMock(
         side_effect=lambda title, data: {"type": "create_entry", "data": data}
+    )
+    flow._get_reauth_entry = MagicMock(return_value=REAUTH_ENTRY)
+    flow.async_update_reload_and_abort = MagicMock(
+        side_effect=lambda entry, data_updates: {
+            "type": "abort",
+            "reason": "reauth_successful",
+            "entry": entry,
+            "data": data_updates,
+        }
     )
     return flow
 
@@ -196,3 +209,61 @@ async def test_errors_cleared_on_the_next_try() -> None:
     result = await flow.async_step_user(dict(CREDENTIALS))
     assert result["fields"] == [CONF_OTP]
     assert result["errors"] == {}
+
+
+async def _reauth(client: MagicMock) -> tuple[Any, dict[str, Any]]:
+    flow = _flow(client, source="reauth")
+    return flow, await flow.async_step_reauth(dict(REAUTH_ENTRY.data))
+
+
+async def test_reauth_asks_only_for_the_password() -> None:
+    """Reauth asks for the entry's account's password, not a username."""
+    _, result = await _reauth(_client())
+    assert result["step_id"] == "reauth_confirm"
+    assert result["fields"] == [str(config_flow.CONF_PASSWORD)]
+    assert result["placeholders"] == {"username": "driver@example.com"}
+
+
+async def test_reauth_updates_the_entry() -> None:
+    """A new sign-in updates and reloads the entry, for the same account."""
+    client = _client()
+    flow, _ = await _reauth(client)
+
+    result = await flow.async_step_reauth_confirm({config_flow.CONF_PASSWORD: "new"})
+    assert result["reason"] == "reauth_successful"
+    assert result["entry"] is REAUTH_ENTRY
+    assert result["data"][CONF_USER_SESSION_TOKEN] == "session"
+    assert result["data"][config_flow.CONF_USERNAME] == "driver@example.com"
+    client.authenticate.assert_awaited_once_with("driver@example.com", "new")
+    flow.async_create_entry.assert_not_called()
+
+
+async def test_reauth_with_a_code() -> None:
+    """The code is asked for on the reauth step too, then the entry is updated."""
+    client = _client()
+
+    async def authenticate(username: str, password: str) -> None:
+        client._otp_needed = True
+
+    client.authenticate.side_effect = authenticate
+    flow, _ = await _reauth(client)
+
+    result = await flow.async_step_reauth_confirm({config_flow.CONF_PASSWORD: "new"})
+    assert result["step_id"] == "reauth_confirm"
+    assert result["fields"] == [CONF_OTP]
+
+    result = await flow.async_step_reauth_confirm({CONF_OTP: "123456"})
+    assert result["reason"] == "reauth_successful"
+    assert result["data"][CONF_USER_SESSION_TOKEN] == "otp-session"
+    assert result["data"][CONF_MFA_VERIFIED] is True
+
+
+async def test_reauth_wrong_password() -> None:
+    """A wrong password shows the reauth form again, with an error."""
+    client = _client()
+    client.authenticate.side_effect = RivianUnauthenticated(401, {})
+    flow, _ = await _reauth(client)
+
+    result = await flow.async_step_reauth_confirm({config_flow.CONF_PASSWORD: "bad"})
+    assert result["step_id"] == "reauth_confirm"
+    assert result["errors"] == {"base": "invalid_auth"}

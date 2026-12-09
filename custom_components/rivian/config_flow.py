@@ -21,6 +21,7 @@ import voluptuous as vol
 
 from homeassistant.components.zone import DOMAIN as ZONE_DOMAIN
 from homeassistant.config_entries import (
+    SOURCE_REAUTH,
     ConfigEntry,
     ConfigEntryState,
     ConfigFlow,
@@ -592,12 +593,20 @@ class RivianFlowHandler(ConfigFlow, domain=DOMAIN):
         self._user_session_token = self.rivian._user_session_token
         return await self._async_create_entry()
 
-    async def async_step_reauth(
+    async def async_step_reauth(self, entry_data: dict[str, Any]) -> FlowResult:
+        """Sign in again, to the same account, once the session has ended."""
+        self._data[CONF_USERNAME] = entry_data[CONF_USERNAME]
+        return await self.async_step_reauth_confirm()
+
+    async def async_step_reauth_confirm(
         self, user_input: dict[str, Any] | None = None
     ) -> FlowResult:
-        """Perform reauth upon an API authentication error."""
-        self._data.update(user_input)
-        return await self._show_credential_fields(user_input)
+        """Ask for the password, then a code if needed, for the entry's account."""
+        if user_input is None:
+            return await self._show_credential_fields()
+        if CONF_OTP not in user_input:
+            user_input = {**user_input, CONF_USERNAME: self._data[CONF_USERNAME]}
+        return await self.async_step_user(user_input)
 
     async def _async_create_entry(self) -> FlowResult:
         """Create the config entry."""
@@ -610,13 +619,10 @@ class RivianFlowHandler(ConfigFlow, domain=DOMAIN):
             CONF_MFA_VERIFIED: self._mfa_verified,
         }
 
-        entry_id = self.context.get("entry_id")
-        if existing_entry := self.hass.config_entries.async_get_entry(entry_id):
-            self.hass.config_entries.async_update_entry(
-                existing_entry, data=config_data
+        if self.source == SOURCE_REAUTH:
+            return self.async_update_reload_and_abort(
+                self._get_reauth_entry(), data_updates=config_data
             )
-            await self.hass.config_entries.async_reload(existing_entry.entry_id)
-            return self.async_abort(reason="reauth_successful")
 
         return self.async_create_entry(title="Rivian (Unofficial)", data=config_data)
 
@@ -624,6 +630,14 @@ class RivianFlowHandler(ConfigFlow, domain=DOMAIN):
         self, user_input: dict[str, Any] | None = None
     ) -> FlowResult:
         """Show the configuration form to add credentials."""
+        if self.source == SOURCE_REAUTH:
+            # The account can't change on reauth: only its password is asked for
+            return self.async_show_form(
+                step_id="reauth_confirm",
+                data_schema=vol.Schema({vol.Required(CONF_PASSWORD): str}),
+                description_placeholders={"username": self._data[CONF_USERNAME]},
+                errors=self._errors,
+            )
         return self.async_show_form(
             step_id="user",
             data_schema=_get_schema_credential_fields(user_input, self._data),
@@ -633,5 +647,7 @@ class RivianFlowHandler(ConfigFlow, domain=DOMAIN):
     async def _show_otp_field(self) -> FlowResult:
         """Show the configuration form to verify otp."""
         return self.async_show_form(
-            step_id="user", data_schema=STEP_OTP_DATA_SCHEMA, errors=self._errors
+            step_id="reauth_confirm" if self.source == SOURCE_REAUTH else "user",
+            data_schema=STEP_OTP_DATA_SCHEMA,
+            errors=self._errors,
         )

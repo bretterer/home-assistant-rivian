@@ -140,9 +140,14 @@ def _flow(client: MagicMock, existing_entry: MagicMock | None = None) -> Any:
     flow = config_flow.RivianFlowHandler()
     flow._rivian = client
     flow.hass = MagicMock()
-    flow.hass.config_entries.async_get_entry.return_value = existing_entry
-    flow.hass.config_entries.async_reload = AsyncMock()
-    flow.context = {"entry_id": "entry-1"} if existing_entry else {}
+    flow.source = "reauth" if existing_entry else "user"
+    flow._get_reauth_entry = MagicMock(return_value=existing_entry)
+    flow.async_update_reload_and_abort = MagicMock(
+        side_effect=lambda entry, data_updates: {
+            "type": "abort",
+            "reason": "reauth_successful",
+        }
+    )
     flow.async_show_form = MagicMock(return_value={"type": "form"})
     flow.async_create_entry = MagicMock(
         side_effect=lambda title, data: {"type": "create_entry", "data": data}
@@ -198,9 +203,10 @@ async def test_reauth_with_otp_records_mfa_verified() -> None:
     result = await _login(flow, otp_needed=True)
 
     assert result == {"type": "abort", "reason": "reauth_successful"}
-    update = flow.hass.config_entries.async_update_entry
+    update = flow.async_update_reload_and_abort
     update.assert_called_once()
-    assert update.call_args.kwargs["data"][CONF_MFA_VERIFIED] is True
+    assert update.call_args.args[0] is existing
+    assert update.call_args.kwargs["data_updates"][CONF_MFA_VERIFIED] is True
 
 
 async def test_new_enrollment_without_2fa_starts_reauth() -> None:

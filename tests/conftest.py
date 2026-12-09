@@ -343,6 +343,7 @@ def _setup_mock_environment() -> None:
                 pass
 
         config_entries_mod.ConfigFlow = MockConfigFlow  # type: ignore[attr-defined]
+        config_entries_mod.SOURCE_REAUTH = "reauth"  # type: ignore[attr-defined]
         sys.modules["homeassistant.config_entries"] = config_entries_mod
         ha_mod.config_entries = config_entries_mod  # type: ignore[attr-defined]
 
