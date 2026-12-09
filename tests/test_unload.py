@@ -139,11 +139,53 @@ async def test_removal_deletes_precondition_schedules(
         }
     )
     hass, entry = _removal(monkeypatch, client)
+    remove_saved = AsyncMock()
+    monkeypatch.setattr(rivian, "async_remove_saved_state", remove_saved)
 
     await rivian.async_remove_entry(hass, entry)
 
     assert sorted(client.deleted) == ["S1", "S2"]
     assert client.closed
+    remove_saved.assert_awaited_once_with(hass, entry.entry_id)
+
+
+async def test_saved_state_deleted_after_rivian_cleanup(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Deleted last, and even if the cleanup at Rivian is cancelled."""
+    client = _Client({"V1": [{"id": "S1", "name": "HA Precondition Now"}]})
+    hass, entry = _removal(monkeypatch, client)
+    remove_saved = AsyncMock(side_effect=lambda *_: client.deleted.append("saved"))
+    monkeypatch.setattr(rivian, "async_remove_saved_state", remove_saved)
+
+    await rivian.async_remove_entry(hass, entry)
+    assert client.deleted == ["S1", "saved"]
+
+    monkeypatch.setattr(
+        rivian,
+        "_async_remove_from_rivian",
+        AsyncMock(side_effect=asyncio.CancelledError),
+    )
+    with pytest.raises(asyncio.CancelledError):
+        await rivian.async_remove_entry(hass, entry)
+    assert remove_saved.await_count == 2
+
+
+async def test_removal_goes_on_if_saved_state_cant_be_deleted(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """HA's schedules are still deleted and the client closed."""
+    client = _Client({"V1": [{"id": "S1", "name": "HA Precondition Now"}]})
+    hass, entry = _removal(monkeypatch, client)
+    monkeypatch.setattr(
+        rivian, "async_remove_saved_state", AsyncMock(side_effect=OSError("busy"))
+    )
+
+    await rivian.async_remove_entry(hass, entry)
+
+    assert client.deleted == ["S1"]
+    assert client.closed
+    assert "saved vehicle state: busy" in caplog.text
 
 
 @pytest.mark.parametrize(

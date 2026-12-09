@@ -697,6 +697,13 @@ def _setup_mock_environment() -> None:
                 self.async_load = AsyncMock(side_effect=self._mock_async_load)
                 self.async_save = AsyncMock(side_effect=self._mock_async_save)
                 self.async_remove = AsyncMock(side_effect=self._mock_async_remove)
+                self.async_delay_save = MagicMock(
+                    side_effect=self._mock_async_delay_save
+                )
+
+            def _mock_async_delay_save(self, data_func: Any, delay: float = 0) -> None:
+                # saved at once, so tests needn't wait
+                self._data = data_func()
 
             async def _mock_async_load(self) -> Any:
                 return self._data
@@ -848,6 +855,16 @@ def _setup_mock_environment() -> None:
             CLOSE = 2
 
         comp_mod.cover.CoverEntityFeature = CoverEntityFeature  # type: ignore[attr-defined]
+
+        # update: the feature flags RivianUpdateEntity combines at import
+        class UpdateEntityFeature(IntFlag):
+            """Mock UpdateEntityFeature."""
+
+            INSTALL = 1
+            PROGRESS = 4
+            RELEASE_NOTES = 16
+
+        comp_mod.update.UpdateEntityFeature = UpdateEntityFeature  # type: ignore[attr-defined]
 
         class ClimateEntityFeature(IntFlag):
             TARGET_TEMPERATURE = 1

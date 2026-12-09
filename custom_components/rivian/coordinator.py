@@ -68,6 +68,7 @@ from .const import (
     PRECONDITION_LEAD_MINUTES_MAXIMUM,
     PRECONDITION_LEAD_MINUTES_MINIMUM,
     PRECONDITION_SCHEDULE_NAME,
+    RESTORED_FIELDS,
     VEHICLE_STATE_API_FIELDS,
     WEEK_DAYS_ORDERED,
 )
@@ -80,6 +81,7 @@ from .helpers import (
     redact,
     schedule_cabin_temperature,
 )
+from .saved_state import SavedVehicleState
 
 _LOGGER = logging.getLogger(__name__)
 T = TypeVar("T", bound=dict[str, Any] | list[dict[str, Any]])
@@ -263,7 +265,9 @@ class RivianDataUpdateCoordinator(DataUpdateCoordinator[T], ABC, Generic[T]):
             await self.api.close()
             raise ConfigEntryAuthFailed from err
         except RivianApiException as ex:
-            _LOGGER.error("Rivian api exception: %s", ex, exc_info=1)
+            # An error Rivian returned, such as a brief outage: one line, as
+            # the traceback says nothing more
+            _LOGGER.warning("Rivian api exception: %s", ex)
         except Exception as ex:  # pylint: disable=broad-except
             _LOGGER.error(
                 "Unknown Exception while updating Rivian data: %s", ex, exc_info=1
@@ -577,11 +581,17 @@ class VehicleCoordinator(RivianDataUpdateCoordinator[dict[str, Any]]):
         vehicle_id: str,
         model: str,
         supported_features: Collection[str] | None = None,
+        saved_state: SavedVehicleState | None = None,
     ) -> None:
         """Initialize the coordinator."""
         super().__init__(hass=hass, config_entry=config_entry, client=client)
         self.vehicle_id = vehicle_id
         self.model = model
+        # The last reported values of RESTORED_FIELDS, kept across restarts
+        self._saved_state = saved_state
+        self._restored = False
+        # Fields showing a saved value the vehicle hasn't reported since
+        self.assumed_fields: set[str] = set()
         # Without them, departure schedules aren't subscribed to and the actions
         # that use them are refused
         self.supports_departure_schedules = has_departure_schedules(
@@ -1409,6 +1419,7 @@ class VehicleCoordinator(RivianDataUpdateCoordinator[dict[str, Any]]):
                     "Timed out waiting for initial vehicle data after "
                     f"{INITIAL_UPDATE_TIMEOUT}s"
                 ) from err
+            self._restore_saved_fields()
             await self._subscribe_location()
 
             # the websocket was just (re)established; refresh the departure feed too
@@ -1573,6 +1584,47 @@ class VehicleCoordinator(RivianDataUpdateCoordinator[dict[str, Any]]):
         return await super().async_shutdown()
 
     @callback
+    def _restore_saved_fields(self) -> None:
+        """Show saved values for the fields Parallax's snapshot left out.
+
+        Only once, after the first subscribe: a field missing after a later one
+        was cleared since. They're assumed until the vehicle reports them.
+        """
+        if self._restored or not self._saved_state:
+            return
+        self._restored = True
+        current = self._current_data()
+        restored = {
+            key: value
+            for key, value in self._saved_state.get(self.vehicle_id).items()
+            if key in RESTORED_FIELDS
+            and key not in current
+            and isinstance(value, dict)
+            and value.get("value") is not None
+        }
+        if not restored:
+            return
+        self.assumed_fields |= restored.keys()
+        _LOGGER.debug(
+            "Vehicle %s fields restored until reported: %s",
+            self.vehicle_id,
+            redact(restored),
+        )
+        self.async_set_updated_data(current | restored)
+
+    def is_assumed(self, *keys: str) -> bool:
+        """Return True if any of the fields shows a saved value."""
+        return not self.assumed_fields.isdisjoint(keys)
+
+    def reported(self, key: str) -> Any | None:
+        """Get a value the vehicle reported, not one saved before a restart.
+
+        For deciding which controls to offer, which a saved value doesn't
+        change either way.
+        """
+        return None if key in self.assumed_fields else self.get(key)
+
+    @callback
     def _process_parallax_data(self, data: dict[str, Any]) -> None:
         """Process incoming Parallax subscription messages."""
         if not (payload := data.get("payload")) or not (pdata := payload.get("data")):
@@ -1614,6 +1666,8 @@ class VehicleCoordinator(RivianDataUpdateCoordinator[dict[str, Any]]):
         cleared = {
             k for k in vehicle_keys & PARALLAX_NONE_CLEARS if clean[k] is None
         } & current.keys()
+        # Fields reported, even if unchanged, which are no longer assumed
+        reported = set(cleared)
         for k in vehicle_keys:
             if (value := clean[k]) is None:
                 value = PARALLAX_NONE_VALUES.get(k)
@@ -1622,6 +1676,7 @@ class VehicleCoordinator(RivianDataUpdateCoordinator[dict[str, Any]]):
                 and not (value == "undefined" and k in PARALLAX_UNDEFINED_IS_VALID)
             ):
                 continue
+            reported.add(k)
             if k in TIRE_PRESSURE_FIELDS and value > MAX_PLAUSIBLE_TIRE_PRESSURE:
                 _LOGGER.debug(
                     "Vehicle %s %s of %s bar ignored as impossible",
@@ -1640,6 +1695,14 @@ class VehicleCoordinator(RivianDataUpdateCoordinator[dict[str, Any]]):
             vehicle_updates[k] = {"value": value}
             if timestamp:
                 vehicle_updates[k]["timeStamp"] = timestamp.isoformat()
+        confirmed = self.assumed_fields & reported
+        self.assumed_fields -= confirmed
+        if self._saved_state:
+            self._saved_state.async_update(
+                self.vehicle_id,
+                {k: v for k, v in vehicle_updates.items() if k in RESTORED_FIELDS},
+                removed=cleared & RESTORED_FIELDS,
+            )
         if vehicle_updates or cleared:
             self._process_state_changes(vehicle_updates)
             kept = {k: v for k, v in current.items() if k not in cleared}
@@ -1649,6 +1712,9 @@ class VehicleCoordinator(RivianDataUpdateCoordinator[dict[str, Any]]):
                 px.get("rvm"),
                 redact(clean),
             )
+        elif confirmed:
+            # Reported unchanged: the value stays, but is no longer assumed
+            self.async_update_listeners()
 
     @callback
     def _process_new_data(self, data: dict[str, Any]) -> None:
@@ -2421,6 +2487,7 @@ class RivianData:
     user_coordinator: UserCoordinator
     vehicle_coordinators: dict[str, VehicleCoordinator]
     wallbox_coordinator: WallboxCoordinator
+    saved_state: SavedVehicleState | None = None
 
 
 type RivianConfigEntry = ConfigEntry[RivianData]

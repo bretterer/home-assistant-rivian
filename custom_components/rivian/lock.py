@@ -27,6 +27,7 @@ LOCKS: Final[tuple[RivianLockEntityDescription, ...]] = (
         is_locked=lambda coordinator: (
             not any(coordinator.get(key) == "unlocked" for key in LOCK_STATE_ENTITIES)
         ),
+        state_fields=tuple(LOCK_STATE_ENTITIES),
         lock=lambda coordinator: coordinator.send_vehicle_command(
             command=VehicleCommand.LOCK_ALL_CLOSURES_FEEDBACK
         ),

@@ -81,6 +81,23 @@ class RivianVehicleEntity(RivianEntity[VehicleCoordinator]):
             return False
         return self._available
 
+    # The fields the state comes from, for assumed_state, if the description
+    # names them in neither `field` nor `state_fields`
+    _state_fields: tuple[str, ...] = ()
+
+    @property
+    def assumed_state(self) -> bool:
+        """Return True while the state comes from a value saved before a restart."""
+        description = self.entity_description
+        fields = (
+            getattr(description, "field", None)
+            or getattr(description, "state_fields", None)
+            or self._state_fields
+        )
+        if isinstance(fields, str):
+            fields = (fields,)
+        return self.coordinator.is_assumed(*fields)
+
     def _get_value(self, key: str) -> Any | None:
         """Get a data value from the coordinator."""
         return self.coordinator.get(key)

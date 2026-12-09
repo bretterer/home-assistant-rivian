@@ -62,6 +62,7 @@ from .pairing import (
     async_update_pair_issue,
     bond_poll_remaining,
 )
+from .saved_state import SavedVehicleState, async_remove_saved_state
 from .select import SELECTS
 from .services import async_setup_services
 from .switch import SWITCHES
@@ -140,6 +141,14 @@ async def async_setup_entry(hass: HomeAssistant, entry: RivianConfigEntry) -> bo
             if vehicle_id in enrolled[1]:
                 vehicles[vehicle_id]["phone_identity_id"] = enrolled[1][vehicle_id]
 
+    saved_state = SavedVehicleState(hass, entry.entry_id)
+    await saved_state.async_load()
+    # vehicles no longer on the account
+    saved_state.async_keep_only(vehicles)
+    # Saved now, rather than after the delay, when unloading or if setup fails
+    # from here, so a pending save can't recreate the file once it's removed
+    entry.async_on_unload(saved_state.async_save)
+
     vehicle_coordinators: dict[str, VehicleCoordinator] = {}
     for vehicle_id in vehicles:
         coor = VehicleCoordinator(
@@ -149,6 +158,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: RivianConfigEntry) -> bo
             vehicle_id=vehicle_id,
             model=vehicles[vehicle_id]["model"],
             supported_features=vehicles[vehicle_id].get("supported_features"),
+            saved_state=saved_state,
         )
         # Without data when subscribing failed, until a retry succeeds
         await coor.async_config_entry_first_refresh()
@@ -215,6 +225,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: RivianConfigEntry) -> bo
         user_coordinator=coordinator,
         vehicle_coordinators=vehicle_coordinators,
         wallbox_coordinator=wallbox_coordinator,
+        saved_state=saved_state,
     )
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
@@ -355,6 +366,25 @@ async def async_unload_entry(hass: HomeAssistant, entry: RivianConfigEntry) -> b
 
 async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
     """Handle removal of an entry.
+
+    Cleans up at Rivian first, then deletes the saved vehicle state, so the
+    local file never stands in the way of the vehicle-side cleanup.
+    """
+    try:
+        await _async_remove_from_rivian(hass, entry)
+    finally:
+        try:
+            await async_remove_saved_state(hass, entry.entry_id)
+        except OSError as err:
+            _LOGGER.warning(
+                "Unable to delete entry %s's saved vehicle state: %s",
+                entry.entry_id,
+                err,
+            )
+
+
+async def _async_remove_from_rivian(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """Undo what the entry set up at Rivian.
 
     Deletes HA's temporary precondition schedules, which nothing would delete once
     the integration is gone, so they'd precondition again every week, then
@@ -542,8 +572,14 @@ async def async_remove_config_entry_device(
     vehicles = data.user_coordinator.get_vehicles().keys()
     wallboxes = {x["wallboxId"] for x in data.wallbox_coordinator.data}
 
-    return not any(
-        identifier
+    ids = {
+        identifier[1]
         for identifier in device_entry.identifiers
-        if identifier[0] == DOMAIN and identifier[1] in vehicles | wallboxes
-    )
+        if identifier[0] == DOMAIN
+    }
+    if ids & (vehicles | wallboxes):
+        return False
+    if data.saved_state:
+        # a vehicle no longer on the account
+        data.saved_state.async_forget(ids)
+    return True
