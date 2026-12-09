@@ -98,7 +98,9 @@ async def test_off_ends_climate_hold() -> None:
     cabin = commanded({"climateHoldStatus": "on"})
     await cabin.async_set_hvac_mode(climate.HVACMode.OFF)
     cabin.coordinator.stop_climate_hold.assert_awaited_once()
-    cabin.coordinator.send_vehicle_command.assert_awaited_once()
+    cabin.coordinator.send_vehicle_command.assert_awaited_once_with(
+        command=climate.VehicleCommand.VEHICLE_CABIN_PRECONDITION_DISABLE
+    )
 
 
 async def test_off_without_a_hold_cancels_a_waiting_one() -> None:
@@ -239,8 +241,16 @@ async def test_other_presets_end_climate_hold() -> None:
     # A hold keeps the cabin conditioned without reporting preconditioning
     hold = {"climateHoldStatus": "on", "cabinPreconditioningType": "none"}
     cabin = commanded(hold)
+    values = cabin._get_value.side_effect.__self__
+
+    async def stop() -> None:
+        # it reads as off by the time the stop is confirmed
+        values["climateHoldStatus"] = "off"
+
+    cabin.coordinator.stop_climate_hold.side_effect = stop
     await cabin.async_set_preset_mode("HI")
     cabin.coordinator.stop_climate_hold.assert_awaited_once()
+    # turned on once, not again for the temperature
     command = climate.VehicleCommand
     assert cabin.coordinator.send_vehicle_command.await_args_list == [
         call(command=command.VEHICLE_CABIN_PRECONDITION_ENABLE),

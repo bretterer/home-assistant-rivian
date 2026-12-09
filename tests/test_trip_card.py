@@ -57,6 +57,44 @@ def test_destination_includes_route() -> None:
     assert attributes["latitude"] == 40.0
 
 
+def test_stops_show_live_arrivals() -> None:
+    """The next stop and the destination carry their live arrival times."""
+    planned = [
+        datetime(2026, 10, 12, 19, 0, tzinfo=UTC),
+        datetime(2026, 10, 12, 19, 30, tzinfo=UTC),
+        ARRIVAL,
+    ]
+    live_next = datetime(2026, 10, 12, 19, 10, tzinfo=UTC)
+    live_end = datetime(2026, 10, 12, 20, 15, tzinfo=UTC)
+    waypoints = [
+        {"type": "place", "name": name, "latitude": 40.0, "longitude": -105.0}
+        | {"arrivalTime": time}
+        for name, time in zip(("Lunch", "Viewpoint", "Trailhead"), planned)
+    ]
+    coor = MagicMock()
+    coor.data = {
+        "waypoints": {"value": waypoints, "timeStamp": "2026-10-12T18:00:00+00:00"},
+        "nextWaypointArrivalTime": {
+            "value": live_next,
+            "timeStamp": "2026-10-12T18:05:00+00:00",
+        },
+        "finalDestinationArrivalTime": {
+            "value": live_end,
+            "timeStamp": "2026-10-12T18:05:00+00:00",
+        },
+    }
+    coor.get.side_effect = lambda key: coor.data.get(key, {}).get("value")
+
+    attributes = sensor._destination_attributes(coor)
+
+    assert [stop["arrival"] for stop in attributes["stops"]] == [
+        live_next,
+        planned[1],
+        live_end,
+    ]
+    assert attributes["arrival"] == live_end
+
+
 def test_destination_without_trip() -> None:
     """Not navigating: no attributes at all."""
     assert sensor._destination_attributes(coordinator({})) is None
