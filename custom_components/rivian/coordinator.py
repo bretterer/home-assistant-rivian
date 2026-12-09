@@ -2071,6 +2071,21 @@ class VehicleCoordinator(RivianDataUpdateCoordinator[dict[str, Any]]):
             # it subscribes to the command's state isn't overtaken
             return request == self._climate_hold_request
 
+        try:
+            await self._send_climate_hold(request, still_wanted)
+        except HomeAssistantError as err:
+            # Refused outright, so no hold is starting for a later stop to stop
+            if (
+                getattr(err, "translation_key", None) == "command_rejected"
+                and still_wanted()
+            ):
+                self._climate_hold_requested = False
+            raise
+
+    async def _send_climate_hold(
+        self, request: int, still_wanted: Callable[[], bool]
+    ) -> None:
+        """Send a climate hold start, and again if a waking vehicle lost it."""
         if self.get("powerState") != "sleep":
             await self.send_parallax_command(
                 SET_CLIMATE_HOLD_RVM,

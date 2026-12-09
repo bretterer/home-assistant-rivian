@@ -166,20 +166,30 @@ class RivianVehicleControlEntity(RivianVehicleEntity):
             self._unsub_settle = None
         await super().async_will_remove_from_hass()
 
-    def _handle_driver_update(self) -> None:
-        """Handle driver update."""
+    def _key_available(self) -> bool:
+        """Return whether Home Assistant's key is enrolled, paired and enabled."""
         user = self.coordinator.config_entry.runtime_data.user_coordinator
         phone_info = user.get_enrolled_phone_data(
             self._config_entry.options.get("public_key")
         )
         # not enrolled any more, such as once the key is removed in the Rivian app
-        self._available = bool(phone_info) and self.coordinator.has_paired_phone(
+        return bool(phone_info) and self.coordinator.has_paired_phone(
             phone_info[1].get(self.coordinator.vehicle_id)
         )
 
+    @callback
+    def _handle_driver_update(self) -> None:
+        """Show a key disabled or enabled again in the Rivian app straight away.
+
+        Rather than on the next vehicle update, which can be hours while it sleeps.
+        """
+        if (available := self._key_available()) != self._available:
+            self._available = available
+            self.async_write_ha_state()
+
     async def async_added_to_hass(self) -> None:
         """When entity is added to hass."""
-        self._handle_driver_update()
+        self._available = self._key_available()
         await super().async_added_to_hass()
         self.async_on_remove(
             self.coordinator.drivers_coordinator.async_add_listener(

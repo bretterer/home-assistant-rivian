@@ -386,6 +386,8 @@ async def test_vehicle_that_stays_asleep() -> None:
         await coor.start_climate_hold()
     assert coor.send_parallax_command.await_count == 1
     coor.unsubscribe.assert_called_once()
+    # it reached the vehicle, which may still start it
+    assert coor.climate_hold_requested
     coor = holding([None], [])
     await coor.start_climate_hold()
     assert coor.send_parallax_command.await_count == 1
@@ -408,6 +410,8 @@ async def test_rejected_hold_raised_at_once() -> None:
     ):
         await asyncio.wait_for(coor.start_climate_hold(), 1)
     assert err.value.translation_key == "command_rejected"
+    # nothing is starting, so turning climate off needn't stop it
+    assert not coor.climate_hold_requested
     assert coor.send_parallax_command.await_count == 1
 
 
