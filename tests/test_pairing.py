@@ -448,6 +448,21 @@ def test_pair_issue_while_unconfirmed(
     assert kwargs["data"]["unconfirmed"] is unconfirmed
 
 
+def test_pair_issue_is_per_entry(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Another account's entry with the same vehicle doesn't clear this one's."""
+    create, delete = MagicMock(), MagicMock()
+    monkeypatch.setattr(pairing.ir, "async_create_issue", create, raising=False)
+    monkeypatch.setattr(pairing.ir, "async_delete_issue", delete, raising=False)
+    hass = SimpleNamespace()
+    pairing.async_update_pair_issue(
+        hass, SimpleNamespace(entry_id="B"), "vehicle", "R1T", True
+    )
+    pairing.async_update_pair_issue(
+        hass, SimpleNamespace(entry_id="A"), "vehicle", "R1T", False
+    )
+    assert delete.call_args.args[2] != create.call_args.args[2]
+
+
 async def test_pair_vehicle_cancel_releases_vehicle(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

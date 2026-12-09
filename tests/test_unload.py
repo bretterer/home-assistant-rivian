@@ -188,16 +188,22 @@ async def test_failed_deletion_is_logged_and_the_phone_still_disenrolled(
     assert client.disenrolled == ["identity"]
 
 
+@pytest.mark.parametrize("public_key", [None, "key"], ids=["no-key", "key"])
 async def test_removal_without_user_data_says_what_to_delete(
-    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    public_key: str | None,
 ) -> None:
     client = _Client({"V1": [{"id": "S1", "name": "HA Precondition Now"}]})
-    hass, entry = _removal(monkeypatch, client, user_data=False)
+    hass, entry = _removal(monkeypatch, client, user_data=False, public_key=public_key)
 
     await rivian.async_remove_entry(hass, entry)
 
     assert client.deleted == []
     assert "HA Precondition Now" in caplog.text
+    # nor was the phone key removed
+    assert ("phone key" in caplog.text) is bool(public_key)
+    assert not client.disenrolled
     assert client.closed
 
 
