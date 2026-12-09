@@ -249,6 +249,75 @@ def test_impossible_navigation_speed_is_ignored(
     assert coor.data["gnssSpeed"]["value"] == 7.2
 
 
+# Degrees of latitude in a meter
+METER = 1 / 111_195
+
+
+def test_navigation_speed_too_fast_for_the_distance_is_ignored(
+    coor: coordinator.VehicleCoordinator,
+) -> None:
+    """Seen on a Gen 1 R1S (#397): 48.24 m/s between slow fixes ~4 s apart.
+    Reaching that takes over 100 m; the vehicle moved 30 m."""
+    navigation_fix(coor, T0, lat=40.1, speed=4.7)
+
+    navigation_fix(coor, T0 + timedelta(seconds=4), lat=40.1 + 30 * METER, speed=48.24)
+
+    assert coor.data["gnssSpeed"]["value"] == 4.7
+    assert coor.data["gnssLocation"]["latitude"] == round(40.1 + 30 * METER, 6)
+
+
+@pytest.mark.parametrize(
+    ("previous_speed", "meters", "speed"),
+    [
+        # Highway driving
+        (35.0, 175, 35.0),
+        # Pulling away hard from a stop
+        (0.0, 50, 20.0),
+        # Stopped
+        (0.0, 0, 0.0),
+    ],
+)
+def test_navigation_speed_that_fits_the_distance_is_used(
+    coor: coordinator.VehicleCoordinator,
+    previous_speed: float,
+    meters: float,
+    speed: float,
+) -> None:
+    navigation_fix(coor, T0, lat=40.1, speed=previous_speed)
+
+    navigation_fix(
+        coor, T0 + timedelta(seconds=5), lat=40.1 + meters * METER, speed=speed
+    )
+
+    assert coor.data["gnssSpeed"]["value"] == speed
+
+
+def test_navigation_speed_is_not_checked_against_an_old_fix(
+    coor: coordinator.VehicleCoordinator,
+) -> None:
+    """Between fixes far apart, a short distance doesn't rule out a speed."""
+    navigation_fix(coor, T0, lat=40.1, speed=0.0)
+
+    navigation_fix(coor, T0 + timedelta(seconds=30), lat=40.1 + 30 * METER, speed=30.0)
+
+    assert coor.data["gnssSpeed"]["value"] == 30.0
+
+
+@pytest.mark.parametrize(
+    ("speed", "seconds", "meters"),
+    [
+        # Long enough to have been going that fast throughout
+        (48.0, 4, 104.0),
+        (22.0, 1, 16.5),
+        # Reachable from a stop
+        (11.0, 2, 5.5),
+        (0.0, 5, 0.0),
+    ],
+)
+def test_min_distance_for_speed(speed: float, seconds: float, meters: float) -> None:
+    assert coordinator.min_distance_for_speed(speed, seconds) == pytest.approx(meters)
+
+
 def test_graphql_position_is_ignored_while_navigating(
     coor: coordinator.VehicleCoordinator,
 ) -> None:
