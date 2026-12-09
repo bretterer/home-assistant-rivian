@@ -173,10 +173,15 @@ async def test_parallax_command_not_carried_out_raises(
 
 
 async def test_parallax_command_sent_unconfirmed_without_a_subscription() -> None:
-    """Without the state subscription, the command is still sent, unconfirmed."""
+    """Without the state subscription, the command is still sent, but unconfirmed."""
     coor = vehicle(["PVS_BD_CMD"], states=[])
     coor.unsubscribe = None
-    await send(coor, "UNLOCK")
+    with (
+        patch.object(coordinator, "HomeAssistantError", TranslatedError),
+        pytest.raises(TranslatedError) as err,
+    ):
+        await send(coor, "UNLOCK")
+    assert err.value.translation_key == "command_unconfirmed"
     coor.api.send_parallax_command.assert_awaited_once()
 
 

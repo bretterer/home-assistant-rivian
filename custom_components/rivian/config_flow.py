@@ -136,8 +136,13 @@ class RivianOptionsFlow(PairingFlowMixin, OptionsFlow):
             user = data.user_coordinator
             enrolled = user.get_enrolled_phone_data(public_key) if public_key else None
             identities = enrolled[1] if enrolled else {}
-            if user.data and all(
-                vehicle_id in data.vehicle_coordinators for vehicle_id in identities
+            if (
+                user.data
+                and all(
+                    vehicle_id in data.vehicle_coordinators for vehicle_id in identities
+                )
+                # a key added since, as one Rivian didn't list yet, isn't missing
+                and self._controlled_vehicles(user.get_vehicles()) <= identities.keys()
             ):
                 self._user = user
                 self._vehicles = user.get_vehicles()
@@ -171,6 +176,20 @@ class RivianOptionsFlow(PairingFlowMixin, OptionsFlow):
                         )
                     )
         return True
+
+    def _controlled_vehicles(self, vehicles: dict[str, Any]) -> set[str]:
+        """Return the vehicles in the vehicle control option.
+
+        By their ID, leaving out the devices' other identifier, the VIN.
+        """
+        registry = dr.async_get(self.hass)
+        return {
+            identifier[1]
+            for device_id in self.config_entry.options.get(CONF_VEHICLE_CONTROL, [])
+            if (device := registry.async_get(device_id))
+            for identifier in device.identifiers
+            if identifier[0] == DOMAIN and identifier[1] in vehicles
+        }
 
     def _name(self, vehicle_id: str) -> str:
         return self._vehicles[vehicle_id]["name"]
@@ -300,7 +319,15 @@ class RivianOptionsFlow(PairingFlowMixin, OptionsFlow):
         self, user_input: dict[str, Any] | None = None
     ) -> FlowResult:
         """Walk through pairing with the chosen vehicle."""
-        assert self._vehicle_id
+        assert self._user and self._vehicle_id
+        if not get_pair_target(
+            self._user, self.config_entry.options.get("public_key"), self._vehicle_id
+        ):
+            # added, but Rivian doesn't list the new key yet
+            return self.async_abort(
+                reason="key_not_loaded",
+                description_placeholders=self._placeholders(self._vehicle_id),
+            )
         return await self._async_step_pair_key(self._vehicle_id)
 
     async def _async_step_pair_key(
@@ -380,7 +407,7 @@ class RivianOptionsFlow(PairingFlowMixin, OptionsFlow):
         self.hass.config_entries.async_update_entry(entry, options=options)
         # the new key's identity
         if not await self._async_load(fresh=True):
-            return "enroll_failed"
+            return "key_not_loaded"
         return None
 
     def _set_vehicle_control(

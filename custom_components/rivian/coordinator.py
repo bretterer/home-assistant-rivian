@@ -2164,18 +2164,22 @@ class VehicleCoordinator(RivianDataUpdateCoordinator[dict[str, Any]]):
                     translation_key="command_rejected",
                     translation_placeholders={"rvm": rvm},
                 )
-            if not unsubscribe:
-                # Couldn't follow it (already logged): sent, but unconfirmed
-                return
-            try:
-                state = await asyncio.wait_for(result, PARALLAX_COMMAND_TIMEOUT)
-            except TimeoutError as err:
+
+            def unconfirmed() -> HomeAssistantError:
                 # Not retried: the vehicle may still carry it out
-                raise HomeAssistantError(
+                return HomeAssistantError(
                     translation_domain=DOMAIN,
                     translation_key="command_unconfirmed",
                     translation_placeholders={"rvm": rvm},
-                ) from err
+                )
+
+            if not unsubscribe:
+                # Couldn't follow it (already logged): sent, but unconfirmed
+                raise unconfirmed()
+            try:
+                state = await asyncio.wait_for(result, PARALLAX_COMMAND_TIMEOUT)
+            except TimeoutError as err:
+                raise unconfirmed() from err
             _LOGGER.debug("%s command %s finished: %s", rvm, command_id, state)
             if command in SIDE_BIN_COMMANDS and state["status"] == "timeout":
                 _LOGGER.warning(
