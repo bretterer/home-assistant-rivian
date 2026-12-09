@@ -159,6 +159,9 @@ LOCATION_SCHEMA: Final = vol.Schema(
     extra=vol.REMOVE_EXTRA,
 )
 
+# text that isn't empty once trimmed
+_TEXT_SCHEMA = vol.All(cv.string, str.strip, vol.Length(min=1))
+
 SEND_LOCATION_SCHEMA: Final = vol.Schema(
     {
         vol.Required(ATTR_DEVICE_ID): cv.string,
@@ -166,10 +169,9 @@ SEND_LOCATION_SCHEMA: Final = vol.Schema(
         # selector shows it on the map when empty
         vol.Optional(ATTR_LOCATION): LOCATION_SCHEMA,
         # text Rivian looks up, instead of coordinates; the action refuses both
-        vol.Optional(ATTR_DESTINATION): vol.All(
-            cv.string, str.strip, vol.Length(min=1)
-        ),
-        vol.Inclusive("place_id", "place"): cv.string,
+        vol.Optional(ATTR_DESTINATION): _TEXT_SCHEMA,
+        # a search result's; an empty one, as when a search found nothing, is refused
+        vol.Inclusive("place_id", "place"): _TEXT_SCHEMA,
         vol.Inclusive(ATTR_NAME, "place"): cv.string,
         vol.Optional("address"): cv.string,
     }
@@ -178,7 +180,7 @@ SEND_LOCATION_SCHEMA: Final = vol.Schema(
 SEARCH_PLACES_SCHEMA: Final = vol.Schema(
     {
         vol.Required(ATTR_DEVICE_ID): cv.string,
-        vol.Required("query"): cv.string,
+        vol.Required("query"): _TEXT_SCHEMA,
         vol.Optional(ATTR_LOCATION): LOCATION_SCHEMA,
         vol.Optional("max_results", default=8): vol.All(
             vol.Coerce(int), vol.Range(min=1, max=20)
@@ -470,7 +472,10 @@ def async_setup_services(hass: HomeAssistant) -> None:
                 predictions = await coordinator.api.suggest_places(
                     call.data["query"], *near
                 )
-                return {"predictions": predictions, "results": []}
+                return {
+                    "predictions": predictions[: call.data["max_results"]],
+                    "results": [],
+                }
             places = await coordinator.api.search_places(call.data["query"], *near)
         except RivianApiException as err:
             raise HomeAssistantError(
@@ -479,9 +484,14 @@ def async_setup_services(hass: HomeAssistant) -> None:
                 translation_placeholders={"error": str(err)},
             ) from err
         results = []
-        for place in places[: call.data["max_results"]]:
+        for place in places:
+            if len(results) == call.data["max_results"]:
+                break
             location = place.get("location") or {}
             point = location.get("navCoordinate") or location.get("coordinate") or {}
+            if point.get("latitude") is None or point.get("longitude") is None:
+                # can't be navigated to, or passed on to send_location
+                continue
             drive = place.get("driveDetails") or {}
             results.append(
                 {

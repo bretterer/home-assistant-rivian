@@ -864,6 +864,59 @@ async def test_search_places_suggestions(
     places.api.search_places.assert_not_awaited()
 
 
+async def test_search_places_suggestions_limited(
+    hass: SimpleNamespace, places: MagicMock
+) -> None:
+    """Suggestions are limited to max_results too."""
+    places.api.suggest_places.return_value = ["a", "b", "c"]
+    search = _handlers(hass)[services.SERVICE_SEARCH_PLACES]
+
+    response = await search(_search_call(query="RE", autocomplete=True))
+    assert response["predictions"] == ["a", "b"]
+
+
+async def test_search_places_skips_places_without_coordinates(
+    hass: SimpleNamespace, places: MagicMock
+) -> None:
+    """A place without coordinates is left out, and the next one takes its spot."""
+    nowhere = {"id": "nowhere", "name": "Nowhere", "location": {}}
+    places.api.search_places.return_value = [nowhere, PLACE, PLACE, PLACE]
+    search = _handlers(hass)[services.SERVICE_SEARCH_PLACES]
+
+    response = await search(_search_call())
+    assert [result["place_id"] for result in response["results"]] == [
+        "place_id",
+        "place_id",
+    ]
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        {"device_id": "d", "query": "  "},
+        {"device_id": "d", "query": ""},
+    ],
+    ids=["blank", "empty"],
+)
+def test_search_places_refuses_blank_query(
+    hass: SimpleNamespace, data: dict[str, Any]
+) -> None:
+    """A blank search isn't sent."""
+    schema = _register(hass)[1][services.SERVICE_SEARCH_PLACES]
+    with pytest.raises(vol.Invalid):
+        schema(data)
+
+
+def test_send_location_refuses_empty_place_id(hass: SimpleNamespace) -> None:
+    """An empty place ID, as when a search found nothing, is refused.
+
+    Otherwise plain coordinates would be sent without the name.
+    """
+    schema = _register(hass)[1][services.SERVICE_SEND_LOCATION]
+    with pytest.raises(vol.Invalid):
+        schema({"device_id": "d", "place_id": " ", "name": "REI"})
+
+
 async def test_search_places_fails(
     monkeypatch: pytest.MonkeyPatch, hass: SimpleNamespace, places: MagicMock
 ) -> None:
