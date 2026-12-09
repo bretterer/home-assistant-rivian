@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock
 
@@ -33,3 +34,38 @@ def test_wifi_mac_address_is_a_connection(mac: str) -> None:
 
 def test_no_connection_without_a_mac_address() -> None:
     assert "connections" not in device_info({})
+
+
+@pytest.mark.parametrize(
+    ("connections", "updated"),
+    [(set(), True), ({("mac", "aa:bb:cc:dd:ee:ff")}, False)],
+    ids=["new", "already-linked"],
+)
+def test_mac_linked_once_it_arrives(
+    monkeypatch: pytest.MonkeyPatch, connections: set[Any], updated: bool
+) -> None:
+    """A MAC that arrives after setup is added to the vehicle's device."""
+    from custom_components import rivian as integration
+
+    registry = MagicMock()
+    registry.async_get_device.return_value = SimpleNamespace(
+        id="device", connections=connections
+    )
+    monkeypatch.setattr(integration.dr, "async_get", lambda _hass: registry)
+    values: dict[str, Any] = {}
+    coordinator = SimpleNamespace(get=values.get)
+
+    integration._async_link_mac(SimpleNamespace(), coordinator, "VIN")
+    registry.async_get_device.assert_not_called()  # not known yet
+
+    values["wifiMacAddress"] = "AA:BB:CC:DD:EE:FF"
+    integration._async_link_mac(SimpleNamespace(), coordinator, "VIN")
+    registry.async_get_device.assert_called_once_with(
+        identifiers={(integration.DOMAIN, "VIN")}
+    )
+    if updated:
+        registry.async_update_device.assert_called_once_with(
+            "device", merge_connections={("mac", "aa:bb:cc:dd:ee:ff")}
+        )
+    else:
+        registry.async_update_device.assert_not_called()

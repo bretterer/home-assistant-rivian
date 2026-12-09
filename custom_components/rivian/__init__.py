@@ -13,8 +13,12 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import ConfigEntryNotReady
-from homeassistant.helpers import config_validation as cv
-from homeassistant.helpers.device_registry import DeviceEntry
+from homeassistant.helpers import config_validation as cv, device_registry as dr
+from homeassistant.helpers.device_registry import (
+    CONNECTION_NETWORK_MAC,
+    DeviceEntry,
+    format_mac,
+)
 from homeassistant.helpers.event import async_call_later
 from homeassistant.helpers.issue_registry import IssueSeverity, async_create_issue
 from homeassistant.helpers.typing import ConfigType
@@ -151,6 +155,12 @@ async def async_setup_entry(hass: HomeAssistant, entry: RivianConfigEntry) -> bo
         await coor.charging_coordinator.async_config_entry_first_refresh()
         await coor.drivers_coordinator.async_config_entry_first_refresh()
         vehicle_coordinators[vehicle_id] = coor
+        # the Wi-Fi MAC comes with Parallax, often after the entities are set up
+        entry.async_on_unload(
+            coor.async_add_listener(
+                partial(_async_link_mac, hass, coor, vehicles[vehicle_id]["vin"])
+            )
+        )
 
     wallbox_coordinator = WallboxCoordinator(
         hass=hass, config_entry=entry, client=client
@@ -218,6 +228,24 @@ async def async_setup_entry(hass: HomeAssistant, entry: RivianConfigEntry) -> bo
     entry.async_on_unload(entry.add_update_listener(update_listener))
 
     return True
+
+
+@callback
+def _async_link_mac(
+    hass: HomeAssistant, coordinator: VehicleCoordinator, vin: str
+) -> None:
+    """Link the vehicle's device by its Wi-Fi MAC once it's known.
+
+    The entities add it when it's known at setup; this adds one that came later.
+    """
+    if not (mac := coordinator.get("wifiMacAddress")):
+        return
+    connection = (CONNECTION_NETWORK_MAC, format_mac(mac))
+    registry = dr.async_get(hass)
+    if (
+        device := registry.async_get_device(identifiers={(DOMAIN, vin)})
+    ) and connection not in device.connections:
+        registry.async_update_device(device.id, merge_connections={connection})
 
 
 @callback
@@ -339,8 +367,13 @@ async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
         if not coordinator.last_update_success:
             _LOGGER.warning(
                 "Unable to fetch user data to clean up; delete any departure "
-                "schedules named %s in the Rivian app",
+                "schedules named %s in the Rivian app%s",
                 PRECONDITION_SCHEDULE_NAME,
+                # its phone key isn't removed either
+                ", and remove Home Assistant's phone key in the vehicle or the "
+                "Rivian app"
+                if entry.options.get("public_key")
+                else "",
             )
             return
 
