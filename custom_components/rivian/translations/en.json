@@ -111,6 +111,7 @@
       "2fa_unverified": "Two-factor authentication must be confirmed before setting up a phone key. Re-authenticate the integration, then try again.",
       "phone_limit": "{vehicle} has no free phone key slot. Remove a phone key in the vehicle or the Rivian app, then try again.",
       "enroll_failed": "Couldn't add the phone key to {vehicle}. Check the logs, then try again.",
+      "key_not_loaded": "Added Home Assistant's phone key to {vehicle}, but couldn't load it from Rivian to pair it. Open these options again later and choose **Pair {vehicle}**; don't set up a phone key again.",
       "remove_failed": "Couldn't remove the phone key from {vehicle}. Check the logs, then try again.",
       "key_removed": "Removed Home Assistant's phone key (**{key}**) from {vehicle}. Its vehicle controls have been removed.",
       "paired": "Paired Home Assistant with {vehicle}. Its vehicle controls are ready to use.",

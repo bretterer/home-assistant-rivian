@@ -227,3 +227,36 @@ async def test_done_says_whether_controls_are_ready(result: Any, reason: str) ->
     flow.async_abort = lambda reason, **kwargs: {"type": "abort", "reason": reason}
 
     assert (await flow._async_pair_finished())["reason"] == reason
+
+
+@pytest.mark.parametrize("loaded", [True, False])
+async def test_added_key_not_loaded(loaded: bool) -> None:
+    """A key added but not loaded from Rivian isn't reported as not added.
+
+    Whether reloading the account fails or doesn't list the new key yet.
+    """
+    flow = _flow({"public_key": "public", "private_key": "private"}, {})
+    await flow.async_step_init()
+    flow.async_show_progress_done = MagicMock(
+        side_effect=lambda next_step_id: {"next": next_step_id}
+    )
+    flow._enroll_task = MagicMock(done=MagicMock(return_value=True))
+    api = MagicMock(enroll_phone=AsyncMock(return_value=True), close=AsyncMock())
+    flow._async_load = AsyncMock(return_value=loaded)
+    flow._vehicle_id = "truck"
+    with (
+        patch.object(config_flow, "get_rivian_api_from_entry", return_value=api),
+        patch.object(config_flow.dr, "async_get"),
+        patch.object(config_flow, "has_verified_2fa", return_value=True),
+        patch.object(config_flow, "get_pair_target", return_value=None),
+    ):
+        flow._enroll_task.result.return_value = await flow._async_enroll("truck")
+        assert await flow.async_step_add_key_confirm() == {
+            "next": "pair_key" if loaded else "enroll_failed"
+        }
+        result = await (
+            flow.async_step_pair_key() if loaded else flow.async_step_enroll_failed()
+        )
+
+    assert result == {"type": "abort", "reason": "key_not_loaded"}
+    flow._async_load.assert_awaited_once_with(fresh=True)
