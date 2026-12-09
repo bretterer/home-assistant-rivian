@@ -366,8 +366,23 @@ async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
         if (public_key := entry.options.get("public_key")) and (
             enrolled_data := coordinator.get_enrolled_phone_data(public_key)
         ):
-            for identity_id in enrolled_data[1].values():
-                await client.disenroll_phone(identity_id=identity_id)
+            names = {
+                vehicle_id: vehicle.get("name")
+                for vehicle_id, vehicle in coordinator.get_vehicles().items()
+            }
+            # each on its own, so one failing doesn't leave the others' keys
+            for vehicle_id, identity_id in enrolled_data[1].items():
+                try:
+                    removed = await client.disenroll_phone(identity_id=identity_id)
+                except Exception as err:  # noqa: BLE001
+                    _LOGGER.debug("Disenrolling failed: %s", err)
+                    removed = False
+                if not removed:
+                    _LOGGER.warning(
+                        "Unable to remove Home Assistant's phone key from %s; "
+                        "remove it in the vehicle or the Rivian app",
+                        names.get(vehicle_id) or vehicle_id,
+                    )
     except Exception as err:  # noqa: BLE001
         _LOGGER.warning("Unable to clean up after removal: %s", err)
     finally:

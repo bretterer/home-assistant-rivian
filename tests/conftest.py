@@ -445,6 +445,18 @@ def _setup_mock_environment() -> None:
             def __init__(self, *args: Any, **kwargs: Any) -> None:
                 pass
 
+            _update_interval: Any = None
+
+            @property
+            def update_interval(self) -> Any:
+                return self._update_interval
+
+            @update_interval.setter
+            def update_interval(self, value: Any) -> None:
+                # like Home Assistant's, which keeps the interval in use here too
+                self._update_interval = value
+                self._update_interval_seconds = value.total_seconds() if value else None
+
         class MockCoordinatorEntity(MockEntity, Generic[T]):
             """Mock CoordinatorEntity."""
 
