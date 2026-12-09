@@ -310,3 +310,11 @@ async def test_each_key_disenrolled_even_if_one_fails(
     assert "from V1;" in caplog.text
     assert "from V2;" in caplog.text
     assert client.closed
+
+
+async def test_device_removal_refused_while_not_loaded() -> None:
+    """An entry that isn't loaded can't tell whether a device is still in use."""
+    entry = SimpleNamespace(entry_id="entry")
+    assert not await rivian.async_remove_config_entry_device(
+        SimpleNamespace(), entry, SimpleNamespace(identifiers=set())
+    )

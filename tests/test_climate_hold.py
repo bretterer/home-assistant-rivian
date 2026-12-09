@@ -193,7 +193,7 @@ async def test_lost_hold_resent_once_the_vehicle_wakes(
     coor = holding([first, None], updates)
     await coor.start_climate_hold()
     assert coor.send_parallax_command.await_args_list == [
-        call(coordinator.SET_CLIMATE_HOLD_RVM, True),
+        call(coordinator.SET_CLIMATE_HOLD_RVM, True, still_wanted=ANY),
         call(coordinator.SET_CLIMATE_HOLD_RVM, True, still_wanted=ANY),
     ]
     coor.unsubscribe.assert_called_once()
@@ -207,18 +207,35 @@ async def test_resend_checked_again_just_before_sending(superseded: bool) -> Non
     sent: list[Any] = []
 
     async def send(*args: Any, still_wanted: Any = None, **kwargs: Any) -> None:
-        if still_wanted:
-            await asyncio.sleep(0)  # subscribing to the command's state
-            if superseded:
-                coor.cancel_climate_hold_resend()
-            if not still_wanted():
-                return
+        await asyncio.sleep(0)  # subscribing to the command's state
+        if superseded and sent:  # while the resend subscribes
+            coor.cancel_climate_hold_resend()
+        if not still_wanted():
+            return
         sent.append(args)
         await original(*args, **kwargs)
 
     coor.send_parallax_command.side_effect = send
     await coor.start_climate_hold()
     assert len(sent) == (1 if superseded else 2)
+
+
+@pytest.mark.parametrize("power_state", ["ready", "sleep"])
+async def test_start_checked_just_before_sending(power_state: str) -> None:
+    """A hold stopped while its first send subscribes isn't sent, or waited on."""
+    coor = holding([None], WAKES, power_state=power_state)
+    sent: list[Any] = []
+
+    async def send(*args: Any, still_wanted: Any = None, **kwargs: Any) -> None:
+        await asyncio.sleep(0)  # subscribing to the command's state
+        coor.cancel_climate_hold_resend()
+        if still_wanted():
+            sent.append(args)
+
+    coor.send_parallax_command.side_effect = send
+    with patch.object(coordinator, "CLIMATE_HOLD_WAKE_WAIT", 10):
+        await asyncio.wait_for(coor.start_climate_hold(), 1)
+    assert sent == []
 
 
 async def test_resend_waits_for_a_hold_still_starting_up() -> None:
@@ -409,7 +426,7 @@ async def test_hold_turned_off_while_waiting_is_not_resent() -> None:
         await coor.stop_climate_hold()
         await task
     assert coor.send_parallax_command.await_args_list == [
-        call(coordinator.SET_CLIMATE_HOLD_RVM, True),
+        call(coordinator.SET_CLIMATE_HOLD_RVM, True, still_wanted=ANY),
         call(coordinator.SET_CLIMATE_HOLD_RVM, False),
     ]
 

@@ -185,8 +185,8 @@ def entity_starting(start: Any) -> camera.RivianGearGuardCamera:
     return entity
 
 
-async def test_refused_stream_fails_at_once() -> None:
-    """A stream the vehicle refuses fails without waiting or retrying."""
+async def test_failed_stream_start_fails_at_once() -> None:
+    """A start Rivian's API fails is raised without waiting or retrying."""
     entity = entity_starting(
         AsyncMock(side_effect=camera.RivianApiException("refused"))
     )
@@ -197,6 +197,18 @@ async def test_refused_stream_fails_at_once() -> None:
         await entity.async_handle_async_webrtc_offer("v=0", "session", MagicMock())
     assert err.value.translation_key == "live_stream_failed"
     assert entity.coordinator.start_gear_guard_live_stream.await_count == 1
+    assert not entity._pending
+
+
+async def test_refused_stream_fails() -> None:
+    """A start that returns no stream configuration is refused."""
+    entity = entity_starting(AsyncMock(return_value=None))
+    with (
+        patch.object(camera, "HomeAssistantError", TranslatedError),
+        pytest.raises(TranslatedError) as err,
+    ):
+        await entity.async_handle_async_webrtc_offer("v=0", "session", MagicMock())
+    assert err.value.translation_key == "live_stream_refused"
     assert not entity._pending
 
 

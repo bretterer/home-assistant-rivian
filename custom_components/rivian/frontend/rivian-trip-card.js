@@ -24,6 +24,9 @@ const EDITOR_TYPE = "rivian-trip-card-editor";
 // The map's paths mark every point, so for them a route is thinned to this many
 const MAX_ROUTE_POINTS = 100;
 const MAP_LOAD_TIMEOUT_MS = 10000;
+// How often to check again for the map's engine, so a map without one isn't
+// polled forever (10 seconds at 500 ms)
+const ENGINE_RETRY_LIMIT = 20;
 
 /** Decode a Google-encoded polyline into [latitude, longitude] pairs. */
 export function decodePolyline(encoded, precision = 5) {
@@ -408,6 +411,7 @@ if (typeof customElements !== "undefined" && !customElements.get(CARD_TYPE)) {
       this._routeKey = undefined;
       this._entitiesKey = undefined;
       this._timingKey = undefined;
+      this._engineRetries = 0;
       this._render();
     }
 
@@ -425,6 +429,7 @@ if (typeof customElements !== "undefined" && !customElements.get(CARD_TYPE)) {
     }
 
     connectedCallback() {
+      this._engineRetries = 0;
       loadMap().then((loaded) => {
         this._mapLoaded = loaded;
         this._update();
@@ -682,9 +687,11 @@ if (typeof customElements !== "undefined" && !customElements.get(CARD_TYPE)) {
       );
     }
 
-    /** Check for the map's engine again shortly, until it's ready. */
+    /** Check for the map's engine again shortly, until it's ready or the limit. */
     _retryForEngine() {
-      this._engineRetry ??= setTimeout(() => {
+      if (this._engineRetry || (this._engineRetries ?? 0) >= ENGINE_RETRY_LIMIT) return;
+      this._engineRetries = (this._engineRetries ?? 0) + 1;
+      this._engineRetry = setTimeout(() => {
         this._engineRetry = undefined;
         this._update();
       }, 500);

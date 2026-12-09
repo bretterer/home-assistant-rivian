@@ -270,7 +270,7 @@ Entities are available for all models (R1T, R1S and R2) unless noted otherwise.
 
 ### Remote Vehicle Controls
 
-These controls need a phone key paired over Bluetooth (see [Remote Vehicle Control](#remote-vehicle-control)), which is in beta for Gen2 R1T and R1S vehicles and the R2. Otherwise, they're available for all models unless noted, and some also depend on the features your vehicle reports.
+Unless noted, these controls need a phone key paired over Bluetooth (see [Remote Vehicle Control](#remote-vehicle-control)), which is in beta for Gen2 R1T and R1S vehicles and the R2. They're available for all models unless noted, and some also depend on the features your vehicle reports.
 
 | Name                       | Domain  | Description                                                                                                                                              |
 | -------------------------- | ------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
