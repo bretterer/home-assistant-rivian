@@ -369,7 +369,13 @@ async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
     the integration is gone, so they'd precondition again every week, then
     disenrolls the phone.
     """
-    await async_remove_saved_state(hass, entry.entry_id)
+    try:
+        await async_remove_saved_state(hass, entry.entry_id)
+    except OSError as err:
+        # the remote cleanup matters more than a leftover file
+        _LOGGER.warning(
+            "Unable to delete entry %s's saved vehicle state: %s", entry.entry_id, err
+        )
     client = get_rivian_api_from_entry(hass, entry)
     coordinator = UserCoordinator(
         hass=hass, config_entry=entry, client=client, include_phones=True

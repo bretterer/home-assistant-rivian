@@ -156,6 +156,23 @@ async def test_removal_deletes_precondition_schedules(
     remove_saved.assert_awaited_once_with(hass, entry.entry_id)
 
 
+async def test_removal_goes_on_if_saved_state_cant_be_deleted(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """HA's schedules are still deleted and the client closed."""
+    client = _Client({"V1": [{"id": "S1", "name": "HA Precondition Now"}]})
+    hass, entry = _removal(monkeypatch, client)
+    monkeypatch.setattr(
+        rivian, "async_remove_saved_state", AsyncMock(side_effect=OSError("busy"))
+    )
+
+    await rivian.async_remove_entry(hass, entry)
+
+    assert client.deleted == ["S1"]
+    assert client.closed
+    assert "saved vehicle state: busy" in caplog.text
+
+
 @pytest.mark.parametrize(
     "schedules", [None, [{"id": "U1", "name": "Weekdays"}]], ids=["no-list", "none"]
 )
