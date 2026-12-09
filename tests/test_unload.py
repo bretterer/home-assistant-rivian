@@ -47,6 +47,9 @@ class _Client:
         self.fail = fail or set()
         self.deleted: list[str] = []
         self.disenrolled: list[str] = []
+        # identity IDs whose disenrolling raises, or that Rivian refuses
+        self.disenroll_fails: set[str] = set()
+        self.disenroll_refused: set[str] = set()
         self.closed = False
 
     csrf_fails = False
@@ -73,8 +76,11 @@ class _Client:
                 )
         return AsyncMock()
 
-    async def disenroll_phone(self, identity_id: str) -> None:
+    async def disenroll_phone(self, identity_id: str) -> bool:
+        if identity_id in self.disenroll_fails:
+            raise RuntimeError("disenroll failed")
         self.disenrolled.append(identity_id)
+        return identity_id not in self.disenroll_refused
 
     async def close(self) -> None:
         self.closed = True
@@ -86,6 +92,7 @@ def _removal(
     user_data: bool = True,
     public_key: str | None = None,
     models: dict[str, str] | None = None,
+    enrolled: dict[str, str] | None = None,
 ) -> tuple[SimpleNamespace, SimpleNamespace]:
     """Remove an entry whose account has the client's vehicles, R1Ts by default."""
     models = models or {}
@@ -107,7 +114,7 @@ def _removal(
             }
 
         def get_enrolled_phone_data(self, key: str) -> Any:
-            return ("phone", {"V1": "identity"})
+            return ("phone", enrolled or {"V1": "identity"})
 
     monkeypatch.setattr(rivian, "UserCoordinator", _User)
     entry = SimpleNamespace(entry_id="entry", options={"public_key": public_key})
@@ -262,3 +269,26 @@ async def test_phone_disenrolled_without_a_csrf_token(
 
     assert client.deleted == []
     assert client.disenrolled == ["identity"]
+
+
+async def test_each_key_disenrolled_even_if_one_fails(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A failed or refused disenroll is logged, and the other keys are still tried."""
+    client = _Client({})
+    client.disenroll_fails = {"identity-1"}
+    client.disenroll_refused = {"identity-2"}
+    hass, entry = _removal(
+        monkeypatch,
+        client,
+        public_key="key",
+        enrolled={"V1": "identity-1", "V2": "identity-2", "V3": "identity-3"},
+    )
+
+    await rivian.async_remove_entry(hass, entry)
+
+    assert client.disenrolled == ["identity-2", "identity-3"]
+    assert caplog.text.count("Unable to remove Home Assistant's phone key") == 2
+    assert "from V1;" in caplog.text
+    assert "from V2;" in caplog.text
+    assert client.closed

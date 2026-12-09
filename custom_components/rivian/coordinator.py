@@ -162,7 +162,7 @@ class RivianDataUpdateCoordinator(DataUpdateCoordinator[T], ABC, Generic[T]):
 
     config_entry: RivianConfigEntry
     key: str
-    _update_interval_seconds = 30
+    _base_interval_seconds = 30
     _error_count = 0
 
     def __init__(
@@ -175,8 +175,8 @@ class RivianDataUpdateCoordinator(DataUpdateCoordinator[T], ABC, Generic[T]):
             config_entry=config_entry,
             name=DOMAIN,
             update_interval=(
-                timedelta(seconds=self._update_interval_seconds)
-                if self._update_interval_seconds
+                timedelta(seconds=self._base_interval_seconds)
+                if self._base_interval_seconds
                 else None
             ),
             always_update=False,
@@ -186,12 +186,12 @@ class RivianDataUpdateCoordinator(DataUpdateCoordinator[T], ABC, Generic[T]):
     def _set_update_interval(self, seconds: float | None = None) -> None:
         """Set the update interval or calculate new one based on errors."""
         if not seconds:
-            seconds = min(self._update_interval_seconds * 2**self._error_count, 900)
+            seconds = min(self._base_interval_seconds * 2**self._error_count, 900)
         # compared with the interval in use, which can be set apart from the usual
         current = (
             self.update_interval.total_seconds()
             if self.update_interval
-            else self._update_interval_seconds
+            else self._base_interval_seconds
         )
         if current != seconds:
             self.update_interval = timedelta(seconds=seconds)
@@ -256,7 +256,7 @@ class ChargingCoordinator(RivianDataUpdateCoordinator[dict[str, Any]]):
     messages decoded by the VehicleCoordinator; it never polls.
     """
 
-    _update_interval_seconds = 0  # disabled - data is pushed via Parallax
+    _base_interval_seconds = 0  # disabled - data is pushed via Parallax
 
     def __init__(
         self,
@@ -320,7 +320,7 @@ class DriverKeyCoordinator(RivianDataUpdateCoordinator[dict[str, Any]]):
     """Drivers/keys data update coordinator for Rivian."""
 
     key = "getVehicle"
-    _update_interval_seconds = 15 * 60  # 15 minutes
+    _base_interval_seconds = 15 * 60  # 15 minutes
 
     def __init__(
         self,
@@ -344,11 +344,11 @@ class DriverKeyCoordinator(RivianDataUpdateCoordinator[dict[str, Any]]):
         Errors still back off from it, as from the usual interval.
         """
         if seconds:
-            self._update_interval_seconds = seconds
+            self._base_interval_seconds = seconds
         else:
-            self.__dict__.pop("_update_interval_seconds", None)
+            self.__dict__.pop("_base_interval_seconds", None)
         self.update_interval = timedelta(
-            seconds=min(self._update_interval_seconds * 2**self._error_count, 900)
+            seconds=min(self._base_interval_seconds * 2**self._error_count, 900)
         )
         self._schedule_refresh()
 
@@ -517,7 +517,7 @@ class VehicleCoordinator(RivianDataUpdateCoordinator[dict[str, Any]]):
     """Vehicle data update coordinator for Rivian."""
 
     key = "vehicleState"
-    _update_interval_seconds = 15 * 60  # 15 minutes
+    _base_interval_seconds = 15 * 60  # 15 minutes
 
     def __init__(
         self,
@@ -2124,7 +2124,7 @@ class VehicleImageCoordinator(RivianDataUpdateCoordinator[dict[str, Any]]):
     """Vehicle image data update coordinator for Rivian."""
 
     key = "getVehicleMobileImages"
-    _update_interval_seconds = 0  # disabled
+    _base_interval_seconds = 0  # disabled
     _last_updated: datetime | None = None
 
     def __init__(

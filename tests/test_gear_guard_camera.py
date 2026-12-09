@@ -261,3 +261,35 @@ async def test_placeholder_image() -> None:
     )
     image = await entity.async_camera_image()
     assert image is not None and image.startswith(b"\x89PNG")
+
+
+async def test_removal_closes_streams_that_end_as_they_close() -> None:
+    """A stream whose relay removes its session as it closes doesn't stop removal."""
+    entity = object.__new__(camera.RivianGearGuardCamera)
+    entity._pending = {}
+    entity._sessions = {}
+
+    def closing(session_id: str) -> MagicMock:
+        async def close() -> None:
+            # like the relay ending once its socket closes
+            entity._sessions.pop(session_id, None)
+
+        return MagicMock(close=AsyncMock(side_effect=close))
+
+    sockets = {session_id: closing(session_id) for session_id in ("a", "b")}
+    entity._sessions = {
+        session_id: (socket, "") for session_id, socket in sockets.items()
+    }
+
+    with patch.object(
+        camera.RivianVehicleEntity,
+        "async_will_remove_from_hass",
+        AsyncMock(),
+        create=True,
+    ) as parent:
+        await entity.async_will_remove_from_hass()
+
+    for socket in sockets.values():
+        socket.close.assert_awaited_once()
+    assert entity._sessions == {}
+    parent.assert_awaited_once()
