@@ -3,10 +3,15 @@
 from __future__ import annotations
 
 from types import SimpleNamespace
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
-from custom_components.rivian import lock
-from custom_components.rivian.helpers import KEY_UNPAIRED, has_vehicle_control
+from custom_components.rivian import helpers, lock
+from custom_components.rivian.const import CONF_VEHICLE_CONTROL, DOMAIN
+from custom_components.rivian.helpers import (
+    KEY_UNPAIRED,
+    has_vehicle_control,
+    vehicle_control_ids,
+)
 
 
 def test_has_vehicle_control() -> None:
@@ -119,3 +124,22 @@ def test_key_availability_written_only_when_it_changes() -> None:
 
     assert entity._available is True
     entity.async_write_ha_state.assert_called_once()
+
+
+def test_vehicle_control_ids() -> None:
+    """Vehicle control is per vehicle, matched by each vehicle's device."""
+    registry = MagicMock()
+    devices = {
+        "truck-device": MagicMock(identifiers={(DOMAIN, "truck"), (DOMAIN, "VIN1")}),
+        "other-device": MagicMock(identifiers={("other", "suv")}),
+    }
+    registry.async_get.side_effect = devices.get
+    entry = SimpleNamespace(
+        options={CONF_VEHICLE_CONTROL: ["truck-device", "other-device", "gone"]}
+    )
+    with patch.object(helpers.dr, "async_get", return_value=registry):
+        controlled = vehicle_control_ids(MagicMock(), entry)
+    assert "truck" in controlled
+    assert "suv" not in controlled
+    with patch.object(helpers.dr, "async_get", return_value=registry):
+        assert vehicle_control_ids(MagicMock(), SimpleNamespace(options={})) == set()

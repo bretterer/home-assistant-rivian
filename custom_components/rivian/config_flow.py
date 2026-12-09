@@ -49,7 +49,7 @@ from .const import (
     IMAGE_STYLE_PHOTO,
 )
 from .coordinator import UserCoordinator
-from .helpers import get_rivian_api_from_entry, has_verified_2fa
+from .helpers import get_rivian_api_from_entry, has_verified_2fa, vehicle_control_ids
 from .pairing import (
     PairingFlowMixin,
     PairingResult,
@@ -188,16 +188,18 @@ class RivianOptionsFlow(PairingFlowMixin, OptionsFlow):
         if self._user is None and not await self._async_load():
             return self.async_abort(reason="cannot_connect")
         menu = {"settings": "Settings"}
+        controlled = vehicle_control_ids(self.hass, self.config_entry)
         for vehicle_id in self._vehicles:
             name = self._name(vehicle_id)
             if vehicle_id not in self._keys:
                 menu[f"{STEP_ADD_KEY}{vehicle_id}"] = f"Set up a phone key for {name}"
             elif not self._keys[vehicle_id]:
                 menu[f"{STEP_PAIR_KEY}{vehicle_id}"] = f"Pair {name}"
-            elif not self.config_entry.options.get(CONF_VEHICLE_CONTROL):
-                # A paired key without vehicle control, which setup needs to give
-                # its controls, as an earlier version left when removing the key
-                # failed. Without this, only removing and pairing it again would
+            elif vehicle_id not in controlled:
+                # A paired key without vehicle control for this vehicle, which
+                # setup needs to give its controls, as an earlier version left
+                # when removing the key failed, or its device was replaced.
+                # Without this, only removing and pairing it again would
                 menu[f"{STEP_ENABLE_KEY}{vehicle_id}"] = (
                     f"Turn on vehicle control for {name}"
                 )

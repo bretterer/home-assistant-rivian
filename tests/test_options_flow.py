@@ -53,7 +53,20 @@ def _flow(options: dict[str, Any], keys: dict[str, bool]) -> Any:
     return flow
 
 
-CONTROL = {CONF_VEHICLE_CONTROL: ["device"]}
+@pytest.fixture(autouse=True)
+def device_registry() -> Any:
+    """Each vehicle's device is `<vehicle>-device`, and a gone one isn't found."""
+    registry = MagicMock()
+    registry.async_get.side_effect = lambda device_id: (
+        MagicMock(identifiers={(DOMAIN, device_id.removesuffix("-device"))})
+        if device_id.endswith("-device")
+        else None
+    )
+    with patch.object(config_flow.dr, "async_get", return_value=registry):
+        yield registry
+
+
+CONTROL = {CONF_VEHICLE_CONTROL: ["truck-device", "suv-device"]}
 
 
 @pytest.mark.parametrize(
@@ -78,8 +91,28 @@ CONTROL = {CONF_VEHICLE_CONTROL: ["device"]}
             {"truck": True},
             ["settings", "enable_key_truck", "add_key_suv", "remove_key_truck"],
         ),
+        # vehicle control is per vehicle: on for the truck doesn't cover the SUV
+        (
+            {CONF_VEHICLE_CONTROL: ["truck-device"]},
+            {"truck": True, "suv": True},
+            ["settings", "enable_key_suv", "remove_key_truck", "remove_key_suv"],
+        ),
+        # a device that's gone doesn't count
+        (
+            {CONF_VEHICLE_CONTROL: ["gone"]},
+            {"truck": True},
+            ["settings", "enable_key_truck", "add_key_suv", "remove_key_truck"],
+        ),
     ],
-    ids=["no-keys", "unpaired", "one-paired", "all-paired", "paired-without-control"],
+    ids=[
+        "no-keys",
+        "unpaired",
+        "one-paired",
+        "all-paired",
+        "paired-without-control",
+        "per-vehicle",
+        "gone-device",
+    ],
 )
 async def test_menu(
     options: dict[str, Any], keys: dict[str, bool], menu: list[str]

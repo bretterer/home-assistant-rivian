@@ -30,6 +30,7 @@ from .const import (
     CONF_MFA_VERIFIED,
     CONF_REFRESH_TOKEN,
     CONF_USER_SESSION_TOKEN,
+    CONF_VEHICLE_CONTROL,
     DEPARTURE_SCHEDULE_FEATURE,
     DEPARTURE_SCHEDULE_MODELS,
     DEPARTURE_SCHEDULE_SURFACES,
@@ -162,6 +163,22 @@ def has_vehicle_control(vehicle: dict[str, Any]) -> bool:
     so its controls wait until Rivian shows it as paired.
     """
     return bool(vehicle.get("phone_identity_id")) and not vehicle.get(KEY_UNPAIRED)
+
+
+def vehicle_control_ids(hass: HomeAssistant, entry: ConfigEntry) -> set[str]:
+    """Return the IDs of the vehicles that vehicle control is turned on for.
+
+    The option holds the vehicles' device IDs, so each is matched to its
+    vehicle; a device that's gone no longer counts.
+    """
+    registry = dr.async_get(hass)
+    return {
+        identifier
+        for device_id in entry.options.get(CONF_VEHICLE_CONTROL) or []
+        if (device := registry.async_get(device_id))
+        for domain, identifier in device.identifiers
+        if domain == DOMAIN
+    }
 
 
 def has_verified_2fa(entry: ConfigEntry, user_data: dict[str, Any]) -> bool:

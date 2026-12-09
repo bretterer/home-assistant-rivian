@@ -26,7 +26,6 @@ from homeassistant.helpers.typing import ConfigType
 from .button import BUTTONS
 from .climate import CLIMATE
 from .const import (
-    CONF_VEHICLE_CONTROL,
     DOMAIN,
     ISSUE_STATE_VALUES_CHANGED,
     ISSUE_URL,
@@ -53,6 +52,7 @@ from .helpers import (
     get_rivian_api_from_entry,
     has_departure_schedules,
     has_vehicle_control,
+    vehicle_control_ids,
 )
 from .lock import LOCKS
 from .number import NUMBERS
@@ -130,14 +130,15 @@ async def async_setup_entry(hass: HomeAssistant, entry: RivianConfigEntry) -> bo
     )
     await coordinator.async_config_entry_first_refresh()
 
-    vehicle_control = entry.options.get(CONF_VEHICLE_CONTROL)
+    # Only the vehicles vehicle control is turned on for get Home Assistant's key
+    controlled = vehicle_control_ids(hass, entry)
 
     vehicles = coordinator.get_vehicles()
-    if vehicle_control and (
+    if controlled and (
         enrolled := coordinator.get_enrolled_phone_data(entry.options.get("public_key"))
     ):
         for vehicle_id in vehicles:
-            if vehicle_id in enrolled[1]:
+            if vehicle_id in enrolled[1] and vehicle_id in controlled:
                 vehicles[vehicle_id]["phone_identity_id"] = enrolled[1][vehicle_id]
 
     vehicle_coordinators: dict[str, VehicleCoordinator] = {}
