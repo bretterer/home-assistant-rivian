@@ -557,6 +557,9 @@ class VehicleCoordinator(RivianDataUpdateCoordinator[dict[str, Any]]):
         # Time of the fix gnssSpeed and gnssBearing last came from, which can be
         # older than gnssLocation's when GraphQL's fix is the newer position
         self._motion_fix_time: datetime | None = None
+        # Time of the fix gnssSpeed last came from: older than _motion_fix_time
+        # when the newer fix's speed was ignored as impossible
+        self._speed_fix_time: datetime | None = None
         # Which source the shown position came from, for the debug logs
         self._location_source: str | None = None
         # The newest navigation fix's time, and when it arrived; trip_progress
@@ -1656,6 +1659,8 @@ class VehicleCoordinator(RivianDataUpdateCoordinator[dict[str, Any]]):
                 source,
                 speed,
             )
+        elif "gnssSpeed" in fix and new_time:
+            self._speed_fix_time = new_time
         current = self._current_data().get("gnssLocation") or {}
         shown = not (
             (current_time := current.get("timeStamp"))
@@ -1862,7 +1867,9 @@ class VehicleCoordinator(RivianDataUpdateCoordinator[dict[str, Any]]):
             return None
         if component == "positionHorizontal":
             shown = (self._current_data().get("gnssLocation") or {}).get("timeStamp")
-        elif component in ("speed", "bearing"):
+        elif component == "speed":
+            shown = self._speed_fix_time
+        elif component == "bearing":
             shown = self._motion_fix_time
         else:
             # The altitude only comes from Parallax's fix

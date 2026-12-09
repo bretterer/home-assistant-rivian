@@ -166,10 +166,11 @@ def navigation_fix(
     at: datetime,
     lat: float,
     speed: float = 25.0,
+    bearing: float = 180.0,
 ) -> None:
     """Deliver a trip_progress fix taken at `at`, received then."""
     with patch.object(coordinator.dt_util, "utcnow", return_value=at):
-        navigation_fix_resent(coor, at, lat, speed)
+        navigation_fix_resent(coor, at, lat, speed, bearing)
 
 
 def navigation_fix_resent(
@@ -177,6 +178,7 @@ def navigation_fix_resent(
     at: datetime,
     lat: float,
     speed: float = 25.0,
+    bearing: float = 180.0,
 ) -> None:
     """Deliver a trip_progress fix taken at `at`, received at the current time."""
     decoded = {
@@ -185,7 +187,7 @@ def navigation_fix_resent(
         "longitude": -111.7,
         "locationTime": at,
         "speed": speed,
-        "bearing": 180.0,
+        "bearing": bearing,
     }
     message = {
         "payload": {
@@ -234,11 +236,13 @@ def test_impossible_navigation_speed_is_ignored(
     fix's speed is used again."""
     navigating(coor)
 
-    navigation_fix(coor, T0 + timedelta(seconds=15), lat=40.13, speed=231.57)
+    navigation_fix(
+        coor, T0 + timedelta(seconds=15), lat=40.13, speed=231.57, bearing=283.9
+    )
 
     assert coor.data["gnssLocation"]["latitude"] == 40.13
     assert coor.data["gnssSpeed"]["value"] == 25.0
-    assert coor.data["gnssBearing"]["value"] == 180.0
+    assert coor.data["gnssBearing"]["value"] == 283.9
 
     navigation_fix(coor, T0 + timedelta(seconds=20), lat=40.14, speed=7.2)
 
