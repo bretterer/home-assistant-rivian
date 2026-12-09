@@ -407,7 +407,9 @@ class UserCoordinator(RivianDataUpdateCoordinator[dict[str, Any]]):
         return {
             vehicle["id"]: vehicle["vehicle"]
             | {
-                "name": vehicle["name"],
+                # a vehicle without a nickname has no name: shown by its model,
+                # as its device is
+                "name": vehicle["name"] or vehicle["vehicle"].get("model"),
                 "supported_features": [
                     supported_feature.get("name")
                     for supported_feature in vehicle.get("vehicle", {})

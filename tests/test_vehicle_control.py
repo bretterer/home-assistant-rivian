@@ -54,3 +54,39 @@ async def test_controls_wait_for_paired_key() -> None:
     assert {entity.coordinator for entity in entities} == {
         entry.runtime_data.vehicle_coordinators["paired"]
     }
+
+
+def test_user_vehicle_without_nickname_named_by_model() -> None:
+    """A vehicle without a nickname is named by its model, as its device is."""
+    from custom_components.rivian.coordinator import UserCoordinator
+
+    user = object.__new__(UserCoordinator)
+    user.data = {
+        "vehicles": [
+            {"id": "named", "name": "Truck", "vehicle": {"model": "R1T"}},
+            {"id": "unnamed", "name": None, "vehicle": {"model": "R2"}},
+        ]
+    }
+    vehicles = user.get_vehicles()
+    assert vehicles["named"]["name"] == "Truck"
+    assert vehicles["unnamed"]["name"] == "R2"
+
+
+def test_control_unavailable_once_key_unenrolled() -> None:
+    """Once Home Assistant's key is no longer enrolled, controls are unavailable.
+
+    As when the key is removed in the Rivian app.
+    """
+    from custom_components.rivian.entity import RivianVehicleControlEntity
+
+    entity = object.__new__(RivianVehicleControlEntity)
+    user = MagicMock()
+    user.get_enrolled_phone_data.return_value = None
+    entity.coordinator = MagicMock(vehicle_id="vehicle")
+    entity.coordinator.config_entry.runtime_data.user_coordinator = user
+    entity._config_entry = SimpleNamespace(options={"public_key": "key"})
+
+    entity._handle_driver_update()
+
+    assert entity._available is False
+    entity.coordinator.has_paired_phone.assert_not_called()
