@@ -860,10 +860,17 @@ class VehicleCoordinator(RivianDataUpdateCoordinator[dict[str, Any]]):
         """
         try:
             response = await request
-            data = await response.json()
-        except (ClientError, TimeoutError, ValueError) as err:
-            # Such as an error page instead of JSON, after which Rivian may still
-            # have applied it
+            if not isinstance(data := await response.json(), dict):
+                raise TypeError("no JSON object")
+        except (
+            ClientError,
+            TimeoutError,
+            ValueError,
+            TypeError,
+            AttributeError,
+        ) as err:
+            # Such as an error page or empty body instead of JSON, which the client
+            # can fail on reading itself, after which Rivian may still have applied it
             raise HomeAssistantError(
                 translation_domain=DOMAIN,
                 translation_key="schedule_unconfirmed",

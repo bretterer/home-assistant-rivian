@@ -427,14 +427,14 @@ def async_setup_services(hass: HomeAssistant) -> None:
                     translation_domain=DOMAIN,
                     translation_key="location_and_destination",
                 )
+        if call.data.get("address") and "place_id" not in call.data:
+            # it would be ignored, sending the vehicle elsewhere, such as home
+            raise ServiceValidationError(
+                translation_domain=DOMAIN,
+                translation_key="address_without_place",
+            )
         if (location := call.data.get(ATTR_DESTINATION)) is None:
             latitude, longitude = _coordinates(hass, call.data.get(ATTR_LOCATION))
-            if call.data.get("address") and "place_id" not in call.data:
-                # it would be ignored, sending the vehicle home instead
-                raise ServiceValidationError(
-                    translation_domain=DOMAIN,
-                    translation_key="address_without_place",
-                )
             if place_id := call.data.get("place_id"):
                 if ATTR_LOCATION not in call.data:
                     # the place link carries the coordinates the vehicle navigates to
@@ -499,6 +499,13 @@ def async_setup_services(hass: HomeAssistant) -> None:
                     "results": [],
                 }
             places = await coordinator.api.search_places(call.data["query"], *near)
+        except (ClientError, ValueError, AttributeError) as err:
+            # Such as an error page or empty body, which the client fails on reading
+            raise HomeAssistantError(
+                translation_domain=DOMAIN,
+                translation_key="search_failed",
+                translation_placeholders={"error": type(err).__name__},
+            ) from err
         except RivianApiException as err:
             raise HomeAssistantError(
                 translation_domain=DOMAIN,

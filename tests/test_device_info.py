@@ -48,20 +48,22 @@ def test_mac_linked_once_it_arrives(
     from custom_components import rivian as integration
 
     registry = MagicMock()
-    registry.async_get_device.return_value = SimpleNamespace(
+    registry.async_get_device_by_identifier.return_value = SimpleNamespace(
         id="device", connections=connections
     )
     monkeypatch.setattr(integration.dr, "async_get", lambda _hass: registry)
     values: dict[str, Any] = {}
     coordinator = SimpleNamespace(get=values.get)
+    entry = SimpleNamespace(entry_id="entry")
 
-    integration._async_link_mac(SimpleNamespace(), coordinator, "VIN")
-    registry.async_get_device.assert_not_called()  # not known yet
+    integration._async_link_mac(SimpleNamespace(), entry, coordinator, "VIN")
+    registry.async_get_device_by_identifier.assert_not_called()  # not known yet
 
     values["wifiMacAddress"] = "AA:BB:CC:DD:EE:FF"
-    integration._async_link_mac(SimpleNamespace(), coordinator, "VIN")
-    registry.async_get_device.assert_called_once_with(
-        identifiers={(integration.DOMAIN, "VIN")}
+    integration._async_link_mac(SimpleNamespace(), entry, coordinator, "VIN")
+    # this entry's device, as another account's entry can have the same vehicle
+    registry.async_get_device_by_identifier.assert_called_once_with(
+        (integration.DOMAIN, "VIN"), "entry"
     )
     if updated:
         registry.async_update_device.assert_called_once_with(

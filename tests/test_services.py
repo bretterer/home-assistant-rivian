@@ -636,9 +636,21 @@ async def test_send_location_address_needs_its_place(
     share = _sharing(coordinator, ACCEPTED)
     send = _handlers(hass)[services.SERVICE_SEND_LOCATION]
 
-    with pytest.raises(_TranslatedError) as err:
-        await send(_location_call(address="1 Main St"))
-    assert err.value.translation_key == "address_without_place"
+    for call in (
+        _location_call(address="1 Main St"),
+        # nor is it the destination's
+        SimpleNamespace(
+            context=SimpleNamespace(user_id=None),
+            data={
+                services.ATTR_DEVICE_ID: DEVICE_ID,
+                services.ATTR_DESTINATION: "REI",
+                "address": "1 Main St",
+            },
+        ),
+    ):
+        with pytest.raises(_TranslatedError) as err:
+            await send(call)
+        assert err.value.translation_key == "address_without_place"
     share.assert_not_awaited()
 
 
@@ -1020,6 +1032,15 @@ async def test_search_places_fails(
         await search(_search_call())
     assert err.value.translation_key == "search_failed"
     assert err.value.translation_placeholders == {"error": "bad"}
+
+    # the client failing on a null response itself
+    places.api.search_places.side_effect = AttributeError(
+        "'NoneType' object has no attribute 'get'"
+    )
+    with pytest.raises(_TranslatedError) as err:
+        await search(_search_call())
+    assert err.value.translation_key == "search_failed"
+    assert err.value.translation_placeholders == {"error": "AttributeError"}
 
 
 async def test_search_places_checks_permission(
