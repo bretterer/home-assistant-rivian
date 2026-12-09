@@ -10,7 +10,6 @@ import pytest
 
 from custom_components.rivian import binary_sensor, const
 from homeassistant.helpers.device_registry import DeviceInfo
-from homeassistant.helpers.typing import UNDEFINED
 
 VEHICLE = {"id": "V", "vin": "VIN1", "name": "Truck", "model": "R1T"}
 
@@ -35,7 +34,9 @@ def test_wifi_mac_address_is_a_connection(mac: str) -> None:
 
 
 def test_no_connection_without_a_mac_address() -> None:
-    assert device_info({}).connections is UNDEFINED
+    # Left out, not set to None, so the device registry keeps any connections it
+    # has (the tests' DeviceInfo is a dict)
+    assert "connections" not in device_info({})
 
 
 @pytest.mark.parametrize(
