@@ -63,6 +63,31 @@ async def test_client_closes_if_saving_fails() -> None:
     api.close.assert_awaited_once()
 
 
+async def test_client_closes_if_saving_is_cancelled() -> None:
+    """Cancelled during the last save, the unload still closes the client."""
+    api = SimpleNamespace(close=AsyncMock())
+    hass = SimpleNamespace(
+        config_entries=SimpleNamespace(
+            async_unload_platforms=AsyncMock(return_value=True)
+        )
+    )
+    entry = SimpleNamespace(
+        entry_id="entry",
+        runtime_data=SimpleNamespace(
+            api=api,
+            vehicle_coordinators={},
+            saved_state=SimpleNamespace(
+                async_save=AsyncMock(side_effect=asyncio.CancelledError)
+            ),
+        ),
+    )
+
+    with pytest.raises(asyncio.CancelledError):
+        await rivian.async_unload_entry(hass, entry)
+
+    api.close.assert_awaited_once()
+
+
 class _Client:
     """The Rivian client: sends each vehicle's schedules on subscribe, and deletes."""
 
