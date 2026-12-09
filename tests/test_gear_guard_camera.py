@@ -247,12 +247,13 @@ async def test_viewer_closed_while_starting() -> None:
     entity.hass.async_create_background_task.assert_not_called()
 
 
-async def test_failed_offer_closes_the_socket() -> None:
+@pytest.mark.parametrize(
+    "error", [camera.ClientError("reset"), TimeoutError()], ids=["reset", "timeout"]
+)
+async def test_failed_offer_closes_the_socket(error: Exception) -> None:
     """A socket that fails before the relay starts is closed, freeing the stream."""
     entity = entity_starting(AsyncMock(return_value={"endpoint": "wss://kinesis"}))
-    socket = MagicMock(
-        send_str=AsyncMock(side_effect=camera.ClientError("reset")), close=AsyncMock()
-    )
+    socket = MagicMock(send_str=AsyncMock(side_effect=error), close=AsyncMock())
     with (
         patch.object(
             camera,
