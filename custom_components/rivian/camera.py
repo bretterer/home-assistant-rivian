@@ -213,7 +213,8 @@ class RivianGearGuardCamera(RivianVehicleEntity, Camera):
                 )
                 for candidate in self._pending.get(session_id, []):
                     await socket.send_str(_signal("ICE_CANDIDATE", candidate.to_dict()))
-            except ClientError as err:
+            # aiohttp's total timeout raises a bare TimeoutError
+            except (ClientError, TimeoutError) as err:
                 raise HomeAssistantError(
                     translation_domain=DOMAIN,
                     translation_key="live_stream_unreachable",
