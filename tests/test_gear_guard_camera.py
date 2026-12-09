@@ -158,8 +158,20 @@ async def test_relay_passes_answer_and_candidates() -> None:
     socket.__aiter__.return_value = messages
     entity._sessions["session"] = (socket, "")
     send_message = MagicMock()
-    await entity._relay("session", socket, send_message)
-    assert send_message.call_count == 2
+    # Recorded as their fields, as Home Assistant's message types may be mocked
+    with (
+        patch.object(camera, "WebRTCAnswer", lambda sdp: ("answer", sdp)),
+        patch.object(camera, "WebRTCCandidate", lambda init: ("candidate", init)),
+    ):
+        await entity._relay("session", socket, send_message)
+    answer, (kind, candidate) = (c.args[0] for c in send_message.call_args_list)
+    assert answer == ("answer", "v=0")
+    assert kind == "candidate"
+    assert (candidate.candidate, candidate.sdp_mid, candidate.sdp_m_line_index) == (
+        "c",
+        "0",
+        0,
+    )
     assert "session" not in entity._sessions
     socket.close.assert_awaited_once()
 

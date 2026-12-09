@@ -372,17 +372,20 @@ function loadMap() {
     let timer;
     let loaded = false;
     try {
-      const helpers = await window.loadCardHelpers?.();
-      helpers?.createCardElement({ type: "map", entities: ["zone.home"] });
+      // Covers loading the card helpers too
       const timeout = new Promise((resolve) => {
         timer = setTimeout(() => resolve(false), MAP_LOAD_TIMEOUT_MS);
       });
-      loaded = await Promise.race([
-        customElements.whenDefined("ha-map").then(() => true),
-        timeout,
-      ]);
-    } catch (err) {
-      console.error("Rivian trip card: couldn't load the map", err);
+      const load = (async () => {
+        const helpers = await window.loadCardHelpers?.();
+        helpers?.createCardElement({ type: "map", entities: ["zone.home"] });
+        await customElements.whenDefined("ha-map");
+        return true;
+      })().catch((err) => {
+        console.error("Rivian trip card: couldn't load the map", err);
+        return false;
+      });
+      loaded = await Promise.race([load, timeout]);
     } finally {
       clearTimeout(timer);
     }
@@ -564,6 +567,12 @@ if (typeof customElements !== "undefined" && !customElements.get(CARD_TYPE)) {
       this._entitiesKey = entitiesKey;
       this._timingKey = timingKey;
       this._drawRoute({ route, tripStart, arrival, stops, nextStop });
+      if (numbered && this._map._engine === this._failedEngine) {
+        // Numbering the stops just failed: show the fallback's markers now
+        this._entitiesKey = undefined;
+        this._update();
+        return;
+      }
       if (!viewChanged) return;
 
       // The vehicle keeps the map's usual marker; without numbered stops, the

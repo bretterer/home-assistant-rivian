@@ -6,6 +6,7 @@ import logging
 from typing import Any, Final
 
 from rivian import VehicleCommand
+from rivian.exceptions import RivianApiException
 
 from homeassistant.components.climate import (
     ClimateEntity,
@@ -16,7 +17,7 @@ from homeassistant.components.climate import (
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import ATTR_TEMPERATURE, PRECISION_WHOLE, UnitOfTemperature
 from homeassistant.core import HomeAssistant
-from homeassistant.exceptions import ServiceValidationError
+from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from .const import DOMAIN
@@ -154,11 +155,26 @@ class RivianClimateEntity(RivianVehicleControlEntity, ClimateEntity):
         Return whether one was running.
         """
         if self._get_value("climateHoldStatus") != "on":
-            # One may still be waiting to be sent again
-            self.coordinator.cancel_climate_hold_resend()
+            if self.coordinator.climate_hold_requested:
+                # Started but not on yet, which it may still come on. Stopped in
+                # the background, as its result can take a while and the rest is
+                # turned off whatever it is
+                self.hass.async_create_background_task(
+                    self._stop_starting_hold(), f"{self.entity_id} climate hold stop"
+                )
+            else:
+                # One may still be waiting to be sent again
+                self.coordinator.cancel_climate_hold_resend()
             return False
         await self.coordinator.stop_climate_hold()
         return True
+
+    async def _stop_starting_hold(self) -> None:
+        """Stop a climate hold that doesn't show as on yet, logging a failure."""
+        try:
+            await self.coordinator.stop_climate_hold()
+        except (HomeAssistantError, RivianApiException) as err:
+            _LOGGER.warning("Couldn't stop a climate hold still starting: %s", err)
 
     async def async_set_hvac_mode(self, hvac_mode: HVACMode) -> None:
         """Set new target hvac mode."""

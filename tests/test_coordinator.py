@@ -642,7 +642,8 @@ async def test_r2_departure_actions_say_its_unsupported(
 
     assert err.value.translation_key == "departure_schedules_unsupported"
     assert err.value.translation_placeholders == {"model": "R2"}
-    coordinator.api.create_departure_schedule.assert_not_called()
+    # no create, update or delete reached Rivian
+    assert not coordinator.api.mock_calls
 
 
 def test_fast_key_polling_backs_off_on_errors() -> None:

@@ -377,6 +377,8 @@ async def test_cleanup_rechecks_before_deleting(
     keep = coordinator.delete_departure_schedule.await_args.kwargs["keep"]
     assert keep(_schedule("S1", NOW + timedelta(minutes=30)))
     assert not keep(_schedule("S1", NOW - timedelta(hours=1)))
+    # renamed in the app, so no longer HA's
+    assert keep(_schedule("S1", NOW - timedelta(hours=1), "Weekdays"))
 
 
 async def test_failed_deletion_is_retried(
@@ -439,7 +441,7 @@ async def test_unload_during_cleanup_does_not_rearm(
     coordinator._reconcile_task = asyncio.create_task(
         coordinator._reconcile_and_cleanup()
     )
-    await deleting.wait()
+    await asyncio.wait_for(deleting.wait(), 5)
 
     await coordinator.async_shutdown()
     for _ in range(3):  # let the cancelled task finish unwinding
