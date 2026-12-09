@@ -9,11 +9,13 @@ from unittest.mock import MagicMock
 import pytest
 
 from custom_components.rivian import binary_sensor, const
+from homeassistant.helpers.device_registry import DeviceInfo
+from homeassistant.helpers.typing import UNDEFINED
 
 VEHICLE = {"id": "V", "vin": "VIN1", "name": "Truck", "model": "R1T"}
 
 
-def device_info(data: dict[str, Any]) -> dict[str, Any]:
+def device_info(data: dict[str, Any]) -> DeviceInfo:
     coordinator = MagicMock()
     coordinator.get = lambda key: (data.get(key) or {}).get("value")
     description = next(iter(const.BINARY_SENSORS.values()))[0]
@@ -29,11 +31,11 @@ def device_info(data: dict[str, Any]) -> dict[str, Any]:
 def test_wifi_mac_address_is_a_connection(mac: str) -> None:
     """The vehicle's Wi-Fi MAC address links its device by network connection."""
     info = device_info({"wifiMacAddress": {"value": mac}})
-    assert info["connections"] == {("mac", "aa:bb:cc:dd:ee:0f")}
+    assert info.connections == {("mac", "aa:bb:cc:dd:ee:0f")}
 
 
 def test_no_connection_without_a_mac_address() -> None:
-    assert "connections" not in device_info({})
+    assert device_info({}).connections is UNDEFINED
 
 
 @pytest.mark.parametrize(

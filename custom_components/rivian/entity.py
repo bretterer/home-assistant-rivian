@@ -13,6 +13,7 @@ from homeassistant.core import callback
 from homeassistant.helpers.device_registry import CONNECTION_NETWORK_MAC, format_mac
 from homeassistant.helpers.entity import DeviceInfo, EntityDescription
 from homeassistant.helpers.event import async_call_later, async_track_time_interval
+from homeassistant.helpers.typing import UNDEFINED
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from homeassistant.util import dt as dt_util
 
@@ -55,18 +56,19 @@ class RivianVehicleEntity(RivianEntity[VehicleCoordinator]):
 
         name = vehicle["name"]
         model = vehicle["model"]
+        mac = self._get_value("wifiMacAddress")
         self._attr_device_info = DeviceInfo(
             identifiers={(DOMAIN, vin), (DOMAIN, vehicle["id"])},
+            # Links the device to others with the vehicle's Wi-Fi MAC address
+            connections=(
+                {(CONNECTION_NETWORK_MAC, format_mac(mac))} if mac else UNDEFINED
+            ),
             name=name if name else model,
             manufacturer="Rivian",
             model=model,
             serial_number=vin,
             sw_version=self._get_value("otaCurrentVersion"),
         )
-        if mac := self._get_value("wifiMacAddress"):
-            self._attr_device_info["connections"] = {
-                (CONNECTION_NETWORK_MAC, format_mac(mac))
-            }
 
     @property
     def available(self) -> bool:
