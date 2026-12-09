@@ -295,6 +295,12 @@ def _pairing_env(
     monkeypatch.setattr(pairing, "async_wait_for_vehicle", wait)
     monkeypatch.setattr(pairing, "log_matching_advertisements", lambda *args: None)
     monkeypatch.setattr(pairing, "async_forget_proxy_bond", AsyncMock())
+
+    async def unless_moved(hass: Any, known: Any, pairing: Any) -> bool:
+        return await pairing
+
+    monkeypatch.setattr(pairing, "async_pair_unless_moved", unless_moved)
+    monkeypatch.setattr(pairing, "primary_radio_addresses", lambda hass: set())
     monkeypatch.setattr(pairing, "is_phone_key_advertisement", lambda *args: True)
     monkeypatch.setattr(
         pairing.rivian_ble,
@@ -762,3 +768,217 @@ async def test_closing_while_confirming_waits_for_rivian(
     with pytest.raises(asyncio.CancelledError):
         await task
     hass.config_entries.async_schedule_reload.assert_called_once_with("entry")
+
+
+def _heard(
+    address: str, age: float, uuids: list[str] | None = None, primary: bool = True
+) -> SimpleNamespace:
+    """An advertisement from `address`'s interior radio, heard `age` seconds ago."""
+    return SimpleNamespace(
+        address=address,
+        time=100.0 - age,
+        service_uuids=[SERVICE_UUID] if uuids is None else uuids,
+        device=SimpleNamespace(address=address),
+        advertisement=SimpleNamespace(local_name=None),
+        manufacturer_data={
+            pairing.RIVIAN_MANUFACTURER_ID: bytes([0xD3 if primary else 0x93])
+        },
+    )
+
+
+def _watch(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
+    """Collect the callbacks registered for advertisements, with their matchers."""
+    registered: list[Any] = []
+
+    def register(hass: Any, callback: Any, matcher: Any, mode: Any) -> Any:
+        registered.append([callback, matcher, True])
+        return lambda: registered[-1].__setitem__(2, False)
+
+    monkeypatch.setattr(pairing.bluetooth, "async_register_callback", register)
+    return registered
+
+
+def _hass() -> SimpleNamespace:
+    return SimpleNamespace(
+        loop=asyncio.get_running_loop(), async_create_task=asyncio.ensure_future
+    )
+
+
+async def test_pair_unless_moved(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A primary radio at an unknown address stops the attempt; others don't."""
+    registered = _watch(monkeypatch)
+    started, stopped = asyncio.Event(), asyncio.Event()
+
+    async def hang() -> bool:
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            stopped.set()
+        return True
+
+    paired = asyncio.ensure_future(
+        pairing.async_pair_unless_moved(_hass(), {"old", "parked"}, hang())
+    )
+    await started.wait()
+    callback, matcher, _ = registered[-1]
+    assert matcher["manufacturer_id"] == pairing.RIVIAN_MANUFACTURER_ID
+    callback(_heard("secondary", 0, primary=False), None)
+    callback(_heard("old", 0), None)
+    callback(_heard("parked", 0), None)
+    await asyncio.sleep(0)
+    assert not paired.done()
+    callback(_heard("new", 0, uuids=[]), None)
+    assert await paired == "new"
+    assert stopped.is_set()
+    assert registered[-1][2] is False
+
+
+@pytest.mark.parametrize("result", [True, False])
+async def test_pair_unless_moved_result(
+    monkeypatch: pytest.MonkeyPatch, result: bool
+) -> None:
+    """Without a move, the pairing's own result is returned."""
+    _watch(monkeypatch)
+
+    async def pair() -> bool:
+        return result
+
+    assert await pairing.async_pair_unless_moved(_hass(), set(), pair()) is result
+
+
+async def test_pair_unless_moved_cancelled(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Cancelling it, as closing the dialog does, cancels the pairing too."""
+    registered = _watch(monkeypatch)
+    started, stopped = asyncio.Event(), asyncio.Event()
+
+    async def hang() -> bool:
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            stopped.set()
+        return True
+
+    paired = asyncio.ensure_future(
+        pairing.async_pair_unless_moved(_hass(), set(), hang())
+    )
+    await started.wait()
+    paired.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await paired
+    assert stopped.is_set()
+    assert registered[-1][2] is False
+
+
+async def test_pair_unless_moved_finishes_while_moving(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A pairing that finishes as the move is noticed keeps its result."""
+    registered = _watch(monkeypatch)
+
+    async def pair() -> bool:
+        registered[-1][0](_heard("new", 0), None)
+        return True
+
+    assert await pairing.async_pair_unless_moved(_hass(), set(), pair()) is True
+
+
+@pytest.mark.parametrize(
+    ("moves", "pair_phone_calls"),
+    [(1, 0), (pairing.VEHICLE_ADDRESS_FOLLOWS, 1)],
+    ids=["followed", "followed-to-the-limit"],
+)
+async def test_pair_vehicle_follows_moves(
+    monkeypatch: pytest.MonkeyPatch, moves: int, pair_phone_calls: int
+) -> None:
+    """A vehicle that moves while connecting is looked for again, so many times."""
+    found = [_vehicle_advertisement(f"AA:{n}") for n in range(moves + 1)]
+    pair_phone = _pairing_env(monkeypatch, found, lambda *args, **kwargs: True)
+    left = [moves]
+
+    async def unless_moved(hass: Any, known: Any, pairing_: Any) -> bool | str:
+        pairing_.close()
+        if left[0]:
+            left[0] -= 1
+            return "moved"
+        return True
+
+    monkeypatch.setattr(pairing, "async_pair_unless_moved", unless_moved)
+    assert await _pair() is pairing.PairingResult.PAIRED
+    # past the follows, the last address is paired with without watching
+    assert pair_phone.await_count == pair_phone_calls
+
+
+@pytest.mark.parametrize(
+    ("advertises_again", "expected", "searches"),
+    [
+        (True, pairing.PairingResult.PAIRED, 2),
+        (False, pairing.PairingResult.FAILED, 2),
+    ],
+    ids=["old-address-back", "gone"],
+)
+async def test_pair_vehicle_old_address_after_move(
+    monkeypatch: pytest.MonkeyPatch,
+    advertises_again: bool,
+    expected: pairing.PairingResult,
+    searches: int,
+) -> None:
+    """After a follow, the old address is back only if it advertises again."""
+    old = _vehicle_advertisement("AA:old")
+    old.time = 100.0
+    searched: list[None] = []
+    _pairing_env(monkeypatch, [], lambda *args, **kwargs: True)
+    monkeypatch.setattr(pairing.bluetooth, "MONOTONIC_TIME", lambda: 100.0)
+
+    async def wait(hass: Any, accept: Any) -> Any:
+        searched.append(None)
+        if len(searched) > 1:
+            old.time = 101.0 if advertises_again else 99.0
+        if accept(old):
+            return old
+        raise TimeoutError
+
+    monkeypatch.setattr(pairing, "async_wait_for_vehicle", wait)
+    known: list[set[str]] = []
+    results = iter(["other", True])
+
+    async def unless_moved(hass: Any, known_: set[str], pairing_: Any) -> bool | str:
+        known.append(known_)
+        pairing_.close()
+        return next(results)
+
+    monkeypatch.setattr(pairing, "async_pair_unless_moved", unless_moved)
+    assert await _pair() is expected
+    assert len(searched) == searches
+    # the vehicle's own address never counts as a move
+    assert "AA:old" in known[0]
+
+
+async def test_gen1_pairs_without_watching(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A Gen 1 R1 in Set up is paired with directly, without watching for moves."""
+    _pairing_env(
+        monkeypatch,
+        [_vehicle_advertisement("AA:proxy", name="Rivian Phone Key")],
+        lambda *args, **kwargs: True,
+    )
+    unless_moved = AsyncMock()
+    monkeypatch.setattr(pairing, "async_pair_unless_moved", unless_moved)
+    assert await _pair() is pairing.PairingResult.PAIRED
+    unless_moved.assert_not_called()
+
+
+async def test_pair_unless_moved_replayed(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A new address already stored when the watch starts counts as a move."""
+
+    def register(hass: Any, callback: Any, matcher: Any, mode: Any) -> Any:
+        callback(_heard("new", 3), None)
+        return lambda: None
+
+    monkeypatch.setattr(pairing.bluetooth, "async_register_callback", register)
+
+    async def hang() -> bool:
+        await asyncio.Event().wait()
+        return True
+
+    assert await pairing.async_pair_unless_moved(_hass(), {"old"}, hang()) == "new"
