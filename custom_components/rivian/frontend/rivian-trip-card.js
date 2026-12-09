@@ -7,11 +7,19 @@
  *   entity: sensor.<vehicle>_destination   # required, the Destination sensor
  *   title: Trip                            # optional card header
  *   vehicle: device_tracker.<vehicle>      # optional, found automatically
+ *   search: true                           # optional, a place search
  *
  * It uses Home Assistant's own map (tiles, theme and markers). While the vehicle
  * is navigating, it shows the route with the vehicle, its stops numbered in
  * trip order and the destination; otherwise, it follows the vehicle's location.
  * It can be set up with the visual editor.
+ *
+ * With `search`, a search box over the map lists places as you type (Search
+ * places), with their address, driving distance and time. A chosen place shows
+ * at the bottom of the map with Go (Add stop during a trip), which sends it to
+ * the vehicle's navigation (Send location, with its place ID, so the vehicle
+ * shows its name). During a trip, the bottom shows the destination, arrival
+ * time and charge, and End trip.
  *
  * The route and numbered stops are drawn through the map's engine. That's
  * internal to Home Assistant's map, so when it isn't available, the route falls
@@ -27,6 +35,19 @@ const MAP_LOAD_TIMEOUT_MS = 10000;
 // How often to check again for the map's engine, so a map without one isn't
 // polled forever (10 seconds at 500 ms)
 const ENGINE_RETRY_LIMIT = 20;
+// Places are searched for once typing pauses for this long
+const SEARCH_DELAY_MS = 500;
+const SEARCH_MAX_RESULTS = 8;
+// A sleeping vehicle takes up to about a minute to pick up a place. One falling
+// asleep can drop it even though Rivian accepted it, so it's sent once more if
+// the trip hasn't changed after the first wait.
+const SEND_RETRY_MS = 70000;
+const SEND_CONFIRM_MS = 90000;
+// mdi:map-marker, for the search results' rows
+const PIN_PATH =
+  "M12,11.5A2.5,2.5 0 0,1 9.5,9A2.5,2.5 0 0,1 12,6.5A2.5,2.5 0 0,1 14.5,9A2.5,2.5 0 0,1 12,11.5M12,2A7,7 0 0,0 5,9C5,14.25 12,22 12,22C12,22 19,14.25 19,9A7,7 0 0,0 12,2Z";
+// How close (in degrees) a stop must be to a sent place to be that place
+const STOP_MATCH_DEGREES = 0.002;
 
 /** Decode a Google-encoded polyline into [latitude, longitude] pairs. */
 export function decodePolyline(encoded, precision = 5) {
@@ -145,6 +166,66 @@ export function buildRouteLayer(encoded, color) {
   const points = decodeRoute(encoded);
   if (points.length < 2) return null;
   return { color, segments: [{ points }], markers: [] };
+}
+
+/** A driving distance in meters, in the user's unit system's length unit. */
+export function formatDriveDistance(meters, lengthUnit) {
+  if (typeof meters !== "number") return null;
+  const value = lengthUnit === "mi" ? meters / 1609.344 : meters / 1000;
+  return `${value < 10 ? value.toFixed(1) : Math.round(value)} ${lengthUnit === "mi" ? "mi" : "km"}`;
+}
+
+/** A driving time in seconds, as minutes or hours and minutes. */
+export function formatDriveDuration(seconds) {
+  if (typeof seconds !== "number") return null;
+  const minutes = Math.max(1, Math.round(seconds / 60));
+  if (minutes < 60) return `${minutes} min`;
+  return `${Math.floor(minutes / 60)} h ${minutes % 60} min`;
+}
+
+/**
+ * The trip's stops for its summary, the vehicle's charging stops counted apart:
+ * "3 stops", "2 charging stops", "3 stops · 2 charging". Nothing for one stop.
+ */
+export function stopCount(stops) {
+  const charging = (stops ?? []).filter((stop) => stop.charging).length;
+  const chosen = (stops ?? []).length - charging;
+  const parts = [];
+  if (chosen > 1) parts.push(`${chosen} stops`);
+  if (charging && parts.length) parts.push(`${charging} charging`);
+  else if (charging) parts.push(`${charging} charging stop${charging > 1 ? "s" : ""}`);
+  return parts.join(" · ");
+}
+
+/** Search results, the shortest drive first (Rivian returns them in the search's own order). */
+export function sortByDriveTime(results) {
+  return [...(results ?? [])].sort(
+    (a, b) => (a.drive_duration ?? Infinity) - (b.drive_duration ?? Infinity)
+  );
+}
+
+/** The trip's stops by place, leaving out their arrival times, which change while driving. */
+export function stopPlacesKey(stops) {
+  return JSON.stringify((stops ?? []).map((s) => [s.name, s.latitude, s.longitude]));
+}
+
+/**
+ * Whether a sent place is among the trip's stops. Sending while navigating adds
+ * the place as a stop, so the Destination sensor's state (the final stop) can
+ * stay the same: the stops are checked by name and position. A sent place's
+ * stop can be named as sent but routed further away (an airport's entrance),
+ * so a name is enough; `byName: false` checks position only, for places that
+ * share a name, such as a chain's other branches.
+ */
+export function placeInStops(stops, place, { byName = true } = {}) {
+  const { latitude, longitude } = place?.location ?? {};
+  return (stops ?? []).some(
+    (stop) =>
+      (byName && place?.name && stop.name === place.name) ||
+      (typeof latitude === "number" &&
+        Math.abs(stop.latitude - latitude) < STOP_MATCH_DEGREES &&
+        Math.abs(stop.longitude - longitude) < STOP_MATCH_DEGREES)
+  );
 }
 
 /**
@@ -420,21 +501,40 @@ if (typeof customElements !== "undefined" && !customElements.get(CARD_TYPE)) {
       this._entitiesKey = undefined;
       this._timingKey = undefined;
       this._engineRetries = 0;
+      // The search's DOM is drawn again: a send or a chosen place is dropped
+      this._clearSearchState();
       this._render();
       // a mounted card's config can change without hass being set again
       this._update();
+      if (this._hass) this._renderSheet();
+    }
+
+    /** Forget the search's place, send and results, and stop its timers. */
+    _clearSearchState() {
+      clearTimeout(this._searchTimer);
+      clearTimeout(this._endTimer);
+      this._finishSend();
+      this._searchSeq = (this._searchSeq ?? 0) + 1;
+      this._preview = undefined;
+      this._notice = undefined;
+      this._endedStops = undefined;
+      this._results = [];
+      this._pins = [];
     }
 
     set hass(hass) {
       this._hass = hass;
       this._update();
+      this._refreshSearch();
     }
 
     getCardSize() {
-      return 6;
+      return this._config?.search ? 8 : 6;
     }
 
     getGridOptions() {
+      // The search's results and the trip's sheet sit over the map: it needs room
+      if (this._config?.search) return { columns: 12, rows: 8, min_columns: 6, min_rows: 6 };
       return { columns: 12, rows: 6, min_columns: 6, min_rows: 4 };
     }
 
@@ -457,6 +557,11 @@ if (typeof customElements !== "undefined" && !customElements.get(CARD_TYPE)) {
     disconnectedCallback() {
       clearTimeout(this._engineRetry);
       this._engineRetry = undefined;
+      clearTimeout(this._searchTimer);
+      clearTimeout(this._endTimer);
+      // The trip isn't followed while away: show it as it is on return
+      this._endedStops = undefined;
+      this._finishSend();
       this._removeRouteLayer();
     }
 
@@ -464,19 +569,602 @@ if (typeof customElements !== "undefined" && !customElements.get(CARD_TYPE)) {
       if (!this.shadowRoot) this.attachShadow({ mode: "open" });
       this.shadowRoot.innerHTML = `
         <style>
+          [hidden] { display: none !important; }
           ha-card { height: 100%; display: flex; flex-direction: column; overflow: hidden; }
+          .body { position: relative; flex: 1; display: flex; flex-direction: column; min-height: 240px; }
           .map { flex: 1; min-height: 240px; }
           ha-map { display: block; height: 100%; }
           .message { padding: 16px; color: var(--secondary-text-color); }
+          .floating {
+            background: var(--card-background-color); color: var(--primary-text-color);
+            border-radius: 12px; box-shadow: 0 2px 6px rgba(0, 0, 0, 0.35);
+          }
+          .top {
+            position: absolute; top: 10px; left: 52px; right: 10px; bottom: 10px;
+            display: flex; flex-direction: column; gap: 6px; pointer-events: none; z-index: 5;
+          }
+          .top > * { pointer-events: auto; }
+          .box { display: flex; align-items: center; border-radius: 24px; padding: 0 4px 0 16px; }
+          .box input {
+            flex: 1; min-width: 0; border: 0; outline: none; background: none;
+            color: inherit; font: inherit; font-size: 16px; padding: 11px 0;
+          }
+          .box input::-webkit-search-cancel-button { display: none; }
+          .icon-button {
+            border: 0; background: none; color: var(--secondary-text-color); cursor: pointer;
+            width: 36px; height: 36px; border-radius: 50%; font-size: 20px; line-height: 1;
+          }
+          .panel { flex: 0 1 auto; min-height: 0; overflow-y: auto; }
+          .panel .status { padding: 12px 16px; color: var(--secondary-text-color); font-size: 14px; }
+          .place {
+            display: flex; gap: 12px; align-items: center; width: 100%; padding: 10px 16px;
+            border: 0; border-top: 1px solid var(--divider-color); background: none;
+            font: inherit; text-align: left; color: inherit; cursor: pointer;
+          }
+          .place:first-child { border-top: 0; }
+          .place:hover, .place:focus-visible { background: var(--secondary-background-color); outline: none; }
+          .place svg { flex: none; width: 20px; height: 20px; fill: var(--secondary-text-color); }
+          .place .text { flex: 1; min-width: 0; }
+          .place .drive { flex: none; text-align: right; font-size: 13px; color: var(--secondary-text-color); }
+          .name { font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+          .detail {
+            font-size: 13px; color: var(--secondary-text-color);
+            overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+          }
+          .sheet {
+            position: absolute; left: 10px; right: 10px; bottom: 10px; z-index: 4;
+            display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; padding: 12px 14px;
+          }
+          .sheet .text { flex: 1 1 180px; min-width: 0; }
+          .sheet .name, .sheet .detail { white-space: normal; }
+          .sheet .detail.error { color: var(--error-color); }
+          .sheet .actions {
+            flex: none; margin-left: auto; display: flex; gap: 8px; align-items: center;
+          }
+          .lead { flex: none; text-align: center; line-height: 1; color: var(--success-color, #0f9d58); }
+          .lead span { display: block; font-size: 24px; font-weight: 500; }
+          .lead small { font-size: 12px; }
+          .pill {
+            border: 0; border-radius: 18px; padding: 8px 18px; font: inherit; font-weight: 500;
+            cursor: pointer; color: #fff;
+          }
+          .pill.primary { background: var(--primary-color); color: var(--text-primary-color, #fff); }
+          .pill.danger { background: var(--error-color, #db4437); }
         </style>
         <ha-card>
-          <div class="message" hidden></div>
-          <div class="map"></div>
+          <div class="body">
+            <div class="message" hidden></div>
+            <div class="map"></div>
+            <div class="top" hidden>
+              <div class="box floating">
+                <input type="search" enterkeyhint="search" autocomplete="off"
+                  placeholder="Search for a place" aria-label="Search for a place">
+                <button class="icon-button clear" aria-label="Clear" hidden>×</button>
+              </div>
+              <div class="panel floating" role="listbox" hidden></div>
+            </div>
+            <div class="sheet floating" hidden></div>
+          </div>
         </ha-card>`;
       if (this._config.title) {
         this.shadowRoot.querySelector("ha-card").header = this._config.title;
       }
       this._map = undefined;
+      this._sheetKey = undefined;
+      if (this._config.search) this._setUpSearch();
+    }
+
+    _setUpSearch() {
+      const root = this.shadowRoot;
+      root.querySelector(".top").hidden = false;
+      this._input = root.querySelector(".box input");
+      this._clear = root.querySelector(".box .clear");
+      this._panel = root.querySelector(".panel");
+      this._input.addEventListener("input", () => {
+        this._clear.hidden = !this._input.value;
+        clearTimeout(this._searchTimer);
+        this._searchTimer = setTimeout(() => this._search(), SEARCH_DELAY_MS);
+      });
+      this._input.addEventListener("keydown", (event) => {
+        if (event.key === "Enter") {
+          clearTimeout(this._searchTimer);
+          this._search();
+        } else if (event.key === "Escape") {
+          this._closeSearch();
+        }
+      });
+      this._input.addEventListener("focus", () => {
+        if (this._results?.length) this._panel.hidden = false;
+      });
+      this._clear.addEventListener("click", () => {
+        this._closeSearch();
+        this._input.focus();
+      });
+      // Touching the map closes the list, like a map app
+      root.querySelector(".map").addEventListener("pointerdown", () => {
+        this._panel.hidden = true;
+      });
+    }
+
+    /** The vehicle's device, which the search and send actions take. */
+    _deviceId() {
+      return this._hass?.entities?.[this._config.entity]?.device_id;
+    }
+
+    _closeSearch() {
+      this._removePins();
+      clearTimeout(this._searchTimer);
+      this._searchSeq = (this._searchSeq ?? 0) + 1;
+      this._input.value = "";
+      this._clear.hidden = true;
+      this._results = [];
+      this._panel.hidden = true;
+      this._panel.replaceChildren();
+    }
+
+    /**
+     * Search as you type. Each search supersedes the one before, so a slower,
+     * older response is dropped.
+     */
+    async _search() {
+      const query = this._input.value.trim();
+      if (query.length < 2) {
+        this._searchSeq = (this._searchSeq ?? 0) + 1;
+        this._results = [];
+        this._panel.hidden = true;
+        return;
+      }
+      const seq = (this._searchSeq = (this._searchSeq ?? 0) + 1);
+      if (!this._results?.length) this._showPanelStatus("Searching…");
+      let results;
+      try {
+        const response = await this._hass.callWS({
+          type: "call_service",
+          domain: "rivian",
+          service: "search_places",
+          service_data: { device_id: this._deviceId(), query, max_results: SEARCH_MAX_RESULTS },
+          return_response: true,
+        });
+        if (seq !== this._searchSeq) return;
+        results = sortByDriveTime(response?.response?.results);
+      } catch (err) {
+        if (seq !== this._searchSeq) return;
+        this._results = [];
+        this._showPanelStatus(`Couldn't search: ${err?.message ?? err}`);
+        return;
+      }
+      this._results = results;
+      if (!results.length) {
+        this._showPanelStatus(`No places found for "${query}"`);
+        return;
+      }
+      const lengthUnit = this._hass.config?.unit_system?.length;
+      this._panel.replaceChildren(
+        ...results.map((place) => {
+          const row = document.createElement("button");
+          row.className = "place";
+          row.setAttribute("role", "option");
+          row.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${PIN_PATH}"/></svg>
+            <div class="text"><div class="name"></div><div class="detail"></div></div>
+            <div class="drive"><div class="distance"></div><div class="duration"></div></div>`;
+          row.querySelector(".name").textContent = place.name;
+          row.querySelector(".detail").textContent = place.address ?? "";
+          row.querySelector(".distance").textContent =
+            formatDriveDistance(place.drive_distance, lengthUnit) ?? "";
+          row.querySelector(".duration").textContent =
+            formatDriveDuration(place.drive_duration) ?? "";
+          row.addEventListener("click", () => this._choose(place));
+          return row;
+        })
+      );
+      this._panel.hidden = false;
+      this._showPins(results);
+    }
+
+    _showPanelStatus(text) {
+      const status = document.createElement("div");
+      status.className = "status";
+      status.textContent = text;
+      this._panel.replaceChildren(status);
+      this._panel.hidden = false;
+    }
+
+    /** Show a chosen place in the sheet, to send it from there. */
+    _choose(place) {
+      this._panel.hidden = true;
+      this._input.value = place.name;
+      this._clear.hidden = false;
+      this._input.blur();
+      this._preview = place;
+      this._notice = undefined;
+      this._showPins([place]);
+      this._renderSheet();
+    }
+
+    /**
+     * Mark places on the map (the search's results, or the chosen one) and bring
+     * them into view with the vehicle, through the map's engine as the route's
+     * stops are. A tap on a mark chooses that place. Without the engine, places
+     * are only listed.
+     */
+    _showPins(places) {
+      this._removePins(false);
+      const engine = this._map?._engine;
+      if (!canNumberStops(engine)) return;
+      const points = [];
+      this._pins = [];
+      for (const place of places) {
+        const { latitude, longitude } = place.location ?? {};
+        if (typeof latitude !== "number" || typeof longitude !== "number") continue;
+        const element = document.createElement("div");
+        element.setAttribute("role", "button");
+        element.setAttribute("aria-label", place.name);
+        Object.assign(element.style, {
+          width: "100%",
+          height: "100%",
+          boxSizing: "border-box",
+          borderRadius: "50%",
+          border: "3px solid #fff",
+          boxShadow: "0 1px 3px rgba(0, 0, 0, 0.4)",
+          background: "var(--error-color, #db4437)",
+          cursor: "pointer",
+        });
+        element.addEventListener("click", (event) => {
+          event.stopPropagation();
+          this._choose(place);
+        });
+        try {
+          this._pins.push(
+            engine.addMarker(element, [latitude, longitude], {
+              size: places.length > 1 ? [16, 16] : [22, 22],
+              title: place.name,
+              interactive: true,
+              raised: true,
+            })
+          );
+        } catch (err) {
+          console.warn("Rivian trip card: couldn't mark a place", err);
+          return;
+        }
+        points.push([latitude, longitude]);
+      }
+      const vehicle = this._hass.states[this._relatedEntities().vehicle]?.attributes;
+      if (typeof vehicle?.latitude === "number") points.push([vehicle.latitude, vehicle.longitude]);
+      if (points.length) this._map.fitBounds?.(points);
+    }
+
+    /** Remove the places' marks, and fit the map to the trip or vehicle again. */
+    _removePins(refit = true) {
+      if (!this._pins?.length) return;
+      for (const pin of this._pins) {
+        try {
+          pin.remove();
+        } catch {
+          // Already gone with a replaced engine
+        }
+      }
+      this._pins = [];
+      if (!refit) return;
+      this._entitiesKey = undefined;
+      this._update();
+    }
+
+    /**
+     * Whether the trip was just ended here: the card hides it from the tap on
+     * End, while the vehicle (up to a minute when asleep) catches up.
+     */
+    _tripEnded(destination) {
+      return (
+        this._endedStops !== undefined &&
+        stopPlacesKey(destination?.attributes.stops) === this._endedStops
+      );
+    }
+
+    /** The trip being navigated, from the Destination sensor, or null. */
+    _trip() {
+      const destination = this._hass?.states[this._config.entity];
+      const stops = destination?.attributes.stops ?? [];
+      if (!destination || !stops.length || this._tripEnded(destination)) return null;
+      return { name: destination.state, attributes: destination.attributes, stops };
+    }
+
+    /** A time of day for the sheet, as the stops' markers show it, or null. */
+    _timeText(date) {
+      if (!date || Number.isNaN(date.getTime())) return null;
+      return this._formatTime()(date);
+    }
+
+    /**
+     * The sheet at the bottom of the map, like a map app's: a chosen place with
+     * its drive and Go, a send in progress, or the trip being navigated with the
+     * time left, its arrival and End.
+     */
+    _renderSheet() {
+      const sheet = this.shadowRoot?.querySelector(".sheet");
+      if (!sheet || !this._hass) return;
+      if (!this._config.search) {
+        sheet.hidden = true;
+        return;
+      }
+      const trip = this._trip();
+      const lengthUnit = this._hass.config?.unit_system?.length;
+      const now = Date.now();
+      let lead;
+      let lines = [];
+      const buttons = [];
+      if (this._sending) {
+        // Shown as the trip it will be from the tap on Go, while the vehicle
+        // (up to a minute when asleep) catches up
+        const place = this._sending;
+        const status = this._retrying
+          ? "Not picked up yet, sent again…"
+          : this._sendTimer
+            ? "Starting the route on the vehicle…"
+            : "Sending…";
+        if (trip) {
+          ({ lead, lines } = this._tripSummary(trip, now));
+          lines.push(`Adding ${place.name}: ${status.toLowerCase()}`);
+        } else {
+          const seconds = place.drive_duration;
+          const sentAt = this._sentAt ?? now;
+          if (typeof seconds === "number") {
+            lead = Math.max(1, Math.round((seconds - (now - sentAt) / 1000) / 60));
+          }
+          const arrival =
+            typeof seconds === "number" ? this._timeText(new Date(sentAt + seconds * 1000)) : null;
+          const drive = [
+            arrival && `Arrive ${arrival}`,
+            formatDriveDistance(place.drive_distance, lengthUnit),
+          ].filter(Boolean);
+          lines = [place.name, drive.join(" · "), status];
+        }
+      } else if (this._preview) {
+        const place = this._preview;
+        const seconds = place.drive_duration;
+        lead = typeof seconds === "number" ? Math.max(1, Math.round(seconds / 60)) : undefined;
+        const arrival =
+          typeof seconds === "number" ? this._timeText(new Date(now + seconds * 1000)) : null;
+        const drive = [
+          arrival && `Arrive ${arrival}`,
+          formatDriveDistance(place.drive_distance, lengthUnit),
+        ].filter(Boolean);
+        lines = [place.name, drive.join(" · "), place.address];
+        if (trip && placeInStops(trip.stops, place, { byName: false })) {
+          lines[1] = "Already in this trip";
+        } else {
+          buttons.push(["send", trip ? "Add stop" : "Go", "primary"]);
+        }
+        buttons.push(["cancel", "×", "icon"]);
+      } else if (trip) {
+        ({ lead, lines } = this._tripSummary(trip, now));
+        buttons.push(["end", "End", "danger"]);
+      }
+      if (this._notice) lines.push(this._notice);
+
+      const key = JSON.stringify([lead, lines, buttons, this._hass.locale]);
+      if (key === this._sheetKey) return;
+      this._sheetKey = key;
+      if (!lines.length) {
+        sheet.hidden = true;
+        sheet.replaceChildren();
+        return;
+      }
+
+      const parts = [];
+      if (lead !== undefined) {
+        const time = document.createElement("div");
+        time.className = "lead";
+        time.innerHTML = `<span></span><small></small>`;
+        // An hour or more: the hours big, the minutes under them
+        const hours = Math.floor(lead / 60);
+        time.firstChild.textContent = hours ? `${hours} h` : String(lead);
+        time.lastChild.textContent = hours ? (lead % 60 ? `${lead % 60} min` : "") : "min";
+        parts.push(time);
+      }
+      const text = document.createElement("div");
+      text.className = "text";
+      lines.forEach((line, index) => {
+        if (!line) return;
+        const element = document.createElement("div");
+        element.className = index === 0 ? "name" : "detail";
+        if (line === this._notice) element.classList.add("error");
+        element.textContent = line;
+        text.append(element);
+      });
+      parts.push(text);
+      const actions = document.createElement("div");
+      actions.className = "actions";
+      for (const [action, label, style] of buttons) {
+        const button = document.createElement("button");
+        button.className = style === "icon" ? "icon-button" : `pill ${style}`;
+        button.textContent = label;
+        if (style === "icon") button.setAttribute("aria-label", "Close");
+        button.addEventListener("click", () => this._act(action));
+        actions.append(button);
+      }
+      parts.push(actions);
+      sheet.replaceChildren(...parts);
+      sheet.hidden = false;
+    }
+
+    /** The trip's minutes left, destination and arrival, for the sheet. */
+    _tripSummary(trip, now) {
+      const arrivalDate = new Date(trip.attributes.arrival);
+      const left = (arrivalDate - now) / 60000;
+      const charge = trip.attributes.arrival_state_of_charge;
+      const arrival = this._timeText(arrivalDate);
+      const details = [
+        arrival && `Arrive ${arrival}`,
+        typeof charge === "number" && `${Math.round(charge)}% on arrival`,
+        stopCount(trip.stops),
+      ].filter(Boolean);
+      return {
+        lead: Number.isFinite(left) ? Math.max(0, Math.round(left)) : undefined,
+        lines: [trip.name, details.join(" · ")],
+      };
+    }
+
+    _act(action) {
+      if (action === "send") this._send(this._preview);
+      else if (action === "end") this._endTrip();
+      else {
+        this._preview = undefined;
+        this._notice = undefined;
+        this._closeSearch();
+        this._renderSheet();
+      }
+    }
+
+    /**
+     * Send a place to the vehicle, then wait for it to show up in the trip's
+     * stops: the action returns once Rivian accepts it, and a sleeping vehicle
+     * takes up to about a minute to pick it up.
+     */
+    async _send(place, retry = false) {
+      if (!place || (this._sending && !retry)) return;
+      this._sending = place;
+      this._preview = undefined;
+      this._notice = undefined;
+      if (!retry) {
+        this._sentAt = Date.now();
+        // Without the trip just ended here, which the vehicle may still report
+        this._stopsBefore = stopPlacesKey(this._trip()?.stops);
+      }
+      clearTimeout(this._sendTimer);
+      this._sendTimer = undefined;
+      this._retrying = retry;
+      this._renderSheet();
+      try {
+        await this._hass.callService("rivian", "send_location", {
+          device_id: this._deviceId(),
+          location: place.location,
+          name: place.name,
+          address: place.address,
+          place_id: place.place_id,
+        });
+      } catch (err) {
+        if (this._sending !== place) return;
+        // The vehicle may have picked up the first send meanwhile
+        if (retry && this._pickedUp(place)) {
+          this._finishSend();
+          this._closeSearch();
+          this._renderSheet();
+          return;
+        }
+        this._finishSend();
+        this._preview = place;
+        this._setNotice(`Couldn't send it: ${err?.message ?? err}`);
+        this._renderSheet();
+        return;
+      }
+      // Removed, or replaced by another send, while Rivian was answering
+      if (!this.isConnected || this._sending !== place) return;
+      this._sendTimer = setTimeout(
+        () => {
+          if (!retry) {
+            // Sent again only while the trip is as it was: once it changed,
+            // the vehicle has the place, perhaps under another name
+            if (stopPlacesKey(this._trip()?.stops) === this._stopsBefore) {
+              this._send(place, true);
+            } else {
+              this._finishSend();
+              this._closeSearch();
+              this._renderSheet();
+            }
+            return;
+          }
+          this._finishSend();
+          this._preview = place;
+          this._setNotice("The vehicle hasn't picked it up. It may be offline.");
+          this._renderSheet();
+        },
+        retry ? SEND_CONFIRM_MS : SEND_RETRY_MS
+      );
+      this._renderSheet();
+      this._checkSent();
+    }
+
+    /** Once the sent place is among the trip's new stops, show the trip. */
+    _checkSent() {
+      if (!this._sending || !this._sendTimer || !this._pickedUp(this._sending)) return;
+      this._finishSend();
+      this._closeSearch();
+      this._renderSheet();
+    }
+
+    /** Whether the trip changed since the send, and has the place. */
+    _pickedUp(place) {
+      const stops = this._trip()?.stops ?? [];
+      return stopPlacesKey(stops) !== this._stopsBefore && placeInStops(stops, place);
+    }
+
+    /**
+     * A line under the sheet, kept until the next action or until the trip
+     * changes, which makes it stale.
+     */
+    _setNotice(text) {
+      this._notice = text;
+      this._noticeStops = stopPlacesKey(this._hass?.states[this._config.entity]?.attributes.stops);
+    }
+
+    _finishSend() {
+      clearTimeout(this._sendTimer);
+      this._sendTimer = undefined;
+      this._sending = undefined;
+      this._retrying = false;
+    }
+
+    /** End the trip, hiding it at once, and again if Rivian refuses (see _tripEnded). */
+    async _endTrip() {
+      const destination = this._hass.states[this._config.entity];
+      this._endedStops = stopPlacesKey(destination?.attributes.stops);
+      this._notice = undefined;
+      this._refreshView();
+      try {
+        await this._hass.callService("rivian", "end_trip", { device_id: this._deviceId() });
+      } catch (err) {
+        this._endedStops = undefined;
+        this._setNotice(`Couldn't end the trip: ${err?.message ?? err}`);
+        this._refreshView();
+        return;
+      }
+      clearTimeout(this._endTimer);
+      this._endTimer = setTimeout(() => {
+        // Already gone (or replaced) by now
+        if (this._endedStops === undefined) return;
+        // Still the same trip: the vehicle didn't end it, so show it again
+        const stops = this._hass.states[this._config.entity]?.attributes.stops;
+        this._endedStops = undefined;
+        if (stops?.length) this._setNotice("The vehicle hasn't ended the trip.");
+        this._refreshView();
+      }, SEND_CONFIRM_MS);
+    }
+
+    /** Redraw the map's route and the sheet, as the trip shown changed. */
+    _refreshView() {
+      this._routeKey = undefined;
+      this._entitiesKey = undefined;
+      this._update();
+      this._renderSheet();
+    }
+
+    /** Called on every state update: a sent place or an ended trip may have arrived. */
+    _refreshSearch() {
+      if (!this._config?.search) return;
+      this._checkSent();
+      const destination = this._hass.states[this._config.entity];
+      // The ended trip is gone (or replaced): stop hiding it
+      if (this._endedStops !== undefined && !this._tripEnded(destination)) {
+        this._endedStops = undefined;
+        clearTimeout(this._endTimer);
+      }
+      if (
+        this._notice &&
+        stopPlacesKey(destination?.attributes.stops) !== this._noticeStops
+      ) {
+        this._notice = undefined;
+      }
+      this._renderSheet();
     }
 
     /**
@@ -515,7 +1203,8 @@ if (typeof customElements !== "undefined" && !customElements.get(CARD_TYPE)) {
       };
 
       if (!destination) return show(`Entity not found: ${this._config.entity}`);
-      const { route, trip_start: tripStart, arrival } = destination.attributes;
+      const { trip_start: tripStart, arrival } = destination.attributes;
+      const route = this._tripEnded(destination) ? undefined : destination.attributes.route;
       const { vehicle, nextStop } = this._relatedEntities();
       if (!route && !vehicle) return show("Not navigating");
       if (this._mapLoaded === false) return show("The map couldn't be loaded");
@@ -757,9 +1446,11 @@ if (typeof customElements !== "undefined" && !customElements.get(CARD_TYPE)) {
     entity: "Destination sensor",
     title: "Title",
     vehicle: "Vehicle location",
+    search: "Place search",
   };
   const HELPERS = {
     vehicle: "Optional; found automatically from the destination sensor's vehicle",
+    search: "Search for places and send one to the vehicle's navigation",
   };
 
   class RivianTripCardEditor extends HTMLElement {
@@ -803,6 +1494,7 @@ if (typeof customElements !== "undefined" && !customElements.get(CARD_TYPE)) {
           },
         },
         { name: "title", selector: { text: {} } },
+        { name: "search", selector: { boolean: {} } },
         {
           name: "vehicle",
           selector: {
@@ -830,7 +1522,7 @@ if (typeof customElements !== "undefined" && !customElements.get(CARD_TYPE)) {
 
     _changed(value) {
       const config = { ...value };
-      for (const key of ["title", "vehicle"]) {
+      for (const key of ["title", "vehicle", "search"]) {
         if (!config[key]) delete config[key];
       }
       this._config = config;
