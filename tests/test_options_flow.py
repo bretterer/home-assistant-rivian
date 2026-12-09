@@ -260,3 +260,53 @@ async def test_added_key_not_loaded(loaded: bool) -> None:
 
     assert result == {"type": "abort", "reason": "key_not_loaded"}
     flow._async_load.assert_awaited_once_with(fresh=True)
+
+
+@pytest.mark.parametrize("listed", [True, False])
+async def test_cached_account_without_a_controlled_key_loads_again(
+    listed: bool,
+) -> None:
+    """The loaded entry's account is used, unless it lacks a controlled key.
+
+    As when a key was added but the entry loaded before Rivian listed it, so the
+    menu offers to pair it rather than to set up another.
+    """
+    flow = config_flow.RivianOptionsFlow()
+    flow.hass = MagicMock()
+    cached = MagicMock(data={"id": "user"})
+    cached.get_vehicles.return_value = VEHICLES
+    cached.get_enrolled_phone_data.return_value = (
+        ("phone", {"truck": "identity-truck"}) if listed else None
+    )
+    drivers = MagicMock()
+    drivers.get_device_details.return_value = {"isPaired": False}
+    flow.config_entry = MagicMock(
+        state="loaded",
+        options={"public_key": "public", CONF_VEHICLE_CONTROL: ["truck-device"]},
+        runtime_data=MagicMock(
+            user_coordinator=cached,
+            vehicle_coordinators={"truck": MagicMock(drivers_coordinator=drivers)},
+        ),
+    )
+    registry = MagicMock()
+    registry.async_get.return_value = MagicMock(identifiers={(DOMAIN, "truck")})
+    fresh = MagicMock(data=None)
+    fresh.async_refresh = AsyncMock()
+    with (
+        patch.object(config_flow.dr, "async_get", return_value=registry),
+        patch.object(
+            config_flow,
+            "get_rivian_api_from_entry",
+            return_value=MagicMock(close=AsyncMock()),
+        ),
+        patch.object(config_flow, "UserCoordinator", return_value=fresh),
+        patch.object(config_flow, "ConfigEntryState", MagicMock(LOADED="loaded")),
+    ):
+        loaded = await flow._async_load()
+
+    if listed:
+        assert loaded
+        assert flow._keys == {"truck": False}
+        fresh.async_refresh.assert_not_called()
+    else:
+        fresh.async_refresh.assert_awaited_once()

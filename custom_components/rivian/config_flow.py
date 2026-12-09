@@ -136,8 +136,13 @@ class RivianOptionsFlow(PairingFlowMixin, OptionsFlow):
             user = data.user_coordinator
             enrolled = user.get_enrolled_phone_data(public_key) if public_key else None
             identities = enrolled[1] if enrolled else {}
-            if user.data and all(
-                vehicle_id in data.vehicle_coordinators for vehicle_id in identities
+            if (
+                user.data
+                and all(
+                    vehicle_id in data.vehicle_coordinators for vehicle_id in identities
+                )
+                # a key added since, as one Rivian didn't list yet, isn't missing
+                and self._controlled_vehicles() <= identities.keys()
             ):
                 self._user = user
                 self._vehicles = user.get_vehicles()
@@ -171,6 +176,17 @@ class RivianOptionsFlow(PairingFlowMixin, OptionsFlow):
                         )
                     )
         return True
+
+    def _controlled_vehicles(self) -> set[str]:
+        """Return the vehicles in the vehicle control option."""
+        registry = dr.async_get(self.hass)
+        return {
+            identifier[1]
+            for device_id in self.config_entry.options.get(CONF_VEHICLE_CONTROL, [])
+            if (device := registry.async_get(device_id))
+            for identifier in device.identifiers
+            if identifier[0] == DOMAIN
+        }
 
     def _name(self, vehicle_id: str) -> str:
         return self._vehicles[vehicle_id]["name"]
