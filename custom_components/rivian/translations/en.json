@@ -7,7 +7,9 @@
     "error": {
       "cannot_connect": "Failed to connect",
       "invalid_auth": "Invalid authentication",
-      "unknown": "Unexpected error"
+      "unknown": "Unexpected error",
+      "invalid_otp": "The verification code is wrong or has expired",
+      "account_locked": "Rivian has temporarily locked this account after too many attempts; try again later"
     },
     "step": {
       "user": {
