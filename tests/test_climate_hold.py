@@ -447,18 +447,18 @@ async def test_newer_hold_replaces_a_waiting_one() -> None:
 
 async def test_stop_yields_to_a_newer_start() -> None:
     """A hold started while a stop subscribes isn't turned off by that stop."""
-    coor = holding([None], [])
+    coor = holding([None], [], power_state="ready")
     stop_wanted: list[bool] = []
 
     async def send(*args: Any, still_wanted: Any = None, **kwargs: Any) -> None:
         if args[1] is False:
-            coor._climate_hold_starts += 1  # a start arrives meanwhile
+            await coor.start_climate_hold()  # a start arrives meanwhile
             stop_wanted.append(still_wanted())
 
     coor.send_parallax_command = AsyncMock(side_effect=send)
     await coor.stop_climate_hold()
     assert stop_wanted == [False]
-    assert not coor.climate_hold_requested
+    assert coor.climate_hold_requested
 
 
 async def test_stop_kept_when_a_resend_is_cancelled() -> None:
