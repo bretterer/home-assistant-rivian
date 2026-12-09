@@ -61,7 +61,9 @@ def parallax(
         coor._process_parallax_data(message)
 
 
-def gnss_fix(coor: coordinator.VehicleCoordinator, at: datetime) -> None:
+def gnss_fix(
+    coor: coordinator.VehicleCoordinator, at: datetime, speed: float = 12.5
+) -> None:
     """Deliver a dynamics.vehicle.gnss fix taken at `at`, with its error."""
     parallax(
         coor,
@@ -70,7 +72,7 @@ def gnss_fix(coor: coordinator.VehicleCoordinator, at: datetime) -> None:
         {
             "gnssLocation": {"latitude": 40.2, "longitude": -111.8, "timeStamp": at},
             "gnssAltitude": 1400.0,
-            "gnssSpeed": 12.5,
+            "gnssSpeed": speed,
             "gnssBearing": 90.0,
             "gnssError": {"timeStamp": at} | ERROR,
         },
@@ -117,6 +119,20 @@ def test_newer_navigation_fix(coor: coordinator.VehicleCoordinator) -> None:
     assert coor.gnss_error("speed") is None
     assert coor.gnss_error("bearing") is None
     assert coor.gnss_error("positionVertical") == ERROR["positionVertical"]
+
+
+def test_newer_fix_with_impossible_speed(
+    coor: coordinator.VehicleCoordinator,
+) -> None:
+    """The speed kept is the older fix's, so the newer fix's error isn't shown
+    for it; the bearing is the newer fix's and keeps its error."""
+    gnss_fix(coor, T0)
+
+    gnss_fix(coor, T0 + timedelta(minutes=1), speed=80.02)
+
+    assert coor.get("gnssSpeed") == 12.5
+    assert coor.gnss_error("speed") is None
+    assert coor.gnss_error("bearing") == ERROR["bearing"]
 
 
 def test_newer_graphql_position(coor: coordinator.VehicleCoordinator) -> None:

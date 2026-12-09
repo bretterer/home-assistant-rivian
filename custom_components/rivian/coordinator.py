@@ -129,6 +129,19 @@ PRECONDITION_RETRY_SECONDS = 5 * 60
 # Max age of a navigation location fix to use (trip_progress resends its last
 # fix long after navigation ends)
 NAVIGATION_FIX_MAX_AGE = timedelta(minutes=5)
+# Fastest believable speed in a position fix, in m/s (~157 mph): faster than any
+# R1 or R2 can go. A fix now and then carries an impossible speed (#397), which
+# would otherwise stay in the speed sensor's statistics as the day's maximum
+MAX_PLAUSIBLE_SPEED = 70
+# A navigation fix's speed is also checked against the distance from the one
+# before, if that's at most NAVIGATION_SPEED_CHECK_INTERVAL older (#397 saw
+# 48 m/s between fixes ~5 s apart in slow city driving): reaching that speed
+# by the fix, accelerating no faster than MAX_ACCELERATION (m/s², a little over
+# an R1 Quad's 0-60 mph), takes a minimum distance, less a margin for position
+# noise (NAVIGATION_SPEED_CHECK_MARGIN, in meters)
+NAVIGATION_SPEED_CHECK_INTERVAL = timedelta(seconds=15)
+MAX_ACCELERATION = 11
+NAVIGATION_SPEED_CHECK_MARGIN = 20
 # Fields set from the newest position fix (GNSS or navigation)
 GNSS_FIX_FIELDS = ("gnssLocation", "gnssSpeed", "gnssBearing")
 # GraphQL sends a position fix every few seconds while driving, where Parallax's
@@ -448,6 +461,17 @@ def position_offset(
     return distance, north * math.cos(heading) + east * math.sin(heading)
 
 
+def min_distance_for_speed(speed: float, seconds: float) -> float:
+    """Return the least distance in meters to be going `speed` m/s after `seconds`.
+
+    The least is from accelerating at MAX_ACCELERATION as late as possible, from
+    a stop if there isn't time to have been moving before.
+    """
+    if speed <= MAX_ACCELERATION * seconds:
+        return speed**2 / (2 * MAX_ACCELERATION)
+    return speed * seconds - MAX_ACCELERATION * seconds**2 / 2
+
+
 def precondition_departure(now: datetime, lead_minutes: int) -> datetime:
     """Return the departure for a temporary precondition schedule.
 
@@ -561,12 +585,17 @@ class VehicleCoordinator(RivianDataUpdateCoordinator[dict[str, Any]]):
         # Time of the fix gnssSpeed and gnssBearing last came from, which can be
         # older than gnssLocation's when GraphQL's fix is the newer position
         self._motion_fix_time: datetime | None = None
+        # Time of the fix gnssSpeed last came from: older than _motion_fix_time
+        # when the newer fix's speed was ignored as impossible
+        self._speed_fix_time: datetime | None = None
         # Which source the shown position came from, for the debug logs
         self._location_source: str | None = None
         # The newest navigation fix's time, and when it arrived; trip_progress
         # resends its last fix after navigation ends, which doesn't count
         self._navigation_fix_time: datetime | None = None
         self._navigation_fix_received: datetime | None = None
+        # The newest navigation fix's position, to check the next one's speed
+        self._navigation_fix_location: dict[str, Any] | None = None
         self._awake = asyncio.Event()
         # When any message last arrived, and the newest time the vehicle reported
         self._last_message: datetime | None = None
@@ -1623,11 +1652,16 @@ class VehicleCoordinator(RivianDataUpdateCoordinator[dict[str, Any]]):
         While navigation's fixes keep coming, they set the position alone: the
         other sources' fix can be older than its time says, so a newer time
         doesn't mean a newer position.
+
+        A speed over MAX_PLAUSIBLE_SPEED is dropped, keeping the previous one,
+        as is a navigation fix's speed too fast for the distance from the
+        navigation fix before (_speed_fits_distance).
         """
         fix = {k: clean.pop(k) for k in GNSS_FIX_FIELDS if k in clean}
         source = "Parallax GNSS"
         lat, lon = clean.get("latitude"), clean.get("longitude")
         navigation = False
+        fits_distance = True
         if (
             (fix_time := clean.get("locationTime"))
             and dt_util.utcnow() - fix_time <= NAVIGATION_FIX_MAX_AGE
@@ -1646,8 +1680,10 @@ class VehicleCoordinator(RivianDataUpdateCoordinator[dict[str, Any]]):
             }
             navigation = True
             if not self._navigation_fix_time or fix_time > self._navigation_fix_time:
+                fits_distance = self._speed_fits_distance(fix)
                 self._navigation_fix_time = fix_time
                 self._navigation_fix_received = dt_util.utcnow()
+                self._navigation_fix_location = fix["gnssLocation"]
         if not (location := fix.get("gnssLocation")):
             return
         new_time = location.get("timeStamp")
@@ -1656,6 +1692,19 @@ class VehicleCoordinator(RivianDataUpdateCoordinator[dict[str, Any]]):
             fix.pop("gnssBearing", None)
         elif new_time:
             self._motion_fix_time = new_time
+        if (speed := fix.get("gnssSpeed")) and (
+            speed > MAX_PLAUSIBLE_SPEED or not fits_distance
+        ):
+            # Keeps the previous speed
+            del fix["gnssSpeed"]
+            _LOGGER.debug(
+                "Vehicle %s %s fix's speed of %s m/s ignored as impossible",
+                self.vehicle_id,
+                source,
+                speed,
+            )
+        elif "gnssSpeed" in fix and new_time:
+            self._speed_fix_time = new_time
         current = self._current_data().get("gnssLocation") or {}
         shown = not (
             (current_time := current.get("timeStamp"))
@@ -1669,6 +1718,23 @@ class VehicleCoordinator(RivianDataUpdateCoordinator[dict[str, Any]]):
         if not shown:
             del fix["gnssLocation"]
         clean.update(fix)
+
+    def _speed_fits_distance(self, fix: dict[str, Any]) -> bool:
+        """Return whether a navigation fix's speed fits how far it moved.
+
+        That is, from the navigation fix before, if that's recent: going that
+        fast by the fix takes at least min_distance_for_speed, give or take
+        NAVIGATION_SPEED_CHECK_MARGIN.
+        """
+        location = fix["gnssLocation"]
+        if not (previous := self._navigation_fix_location):
+            return True
+        interval = location["timeStamp"] - previous["timeStamp"]
+        if not timedelta(0) < interval <= NAVIGATION_SPEED_CHECK_INTERVAL:
+            return True
+        distance, _ = position_offset(previous, location, None)
+        least = min_distance_for_speed(fix["gnssSpeed"], interval.total_seconds())
+        return distance + NAVIGATION_SPEED_CHECK_MARGIN >= least
 
     def _navigation_fix_live(self) -> bool:
         """Return whether navigation's fixes are still coming.
@@ -1862,7 +1928,9 @@ class VehicleCoordinator(RivianDataUpdateCoordinator[dict[str, Any]]):
             return None
         if component == "positionHorizontal":
             shown = (self._current_data().get("gnssLocation") or {}).get("timeStamp")
-        elif component in ("speed", "bearing"):
+        elif component == "speed":
+            shown = self._speed_fix_time
+        elif component == "bearing":
             shown = self._motion_fix_time
         else:
             # The altitude only comes from Parallax's fix
