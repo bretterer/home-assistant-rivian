@@ -240,8 +240,9 @@ function markerElement(
   // The map sets these for interactive markers too, and keeps ones already set
   element.setAttribute("role", "button");
   element.tabIndex = 0;
+  // Not positioned here: the map positions the marker (or its wrapper), and a
+  // position set on it would stack each marker below the ones before it
   Object.assign(element.style, {
-    position: "relative",
     // Fills the size the map gives it (some maps size only a wrapper)
     width: "100%",
     height: "100%",
@@ -524,6 +525,11 @@ if (typeof customElements !== "undefined" && !customElements.get(CARD_TYPE)) {
       container.hidden = false;
       if (!this._map) {
         this._map = document.createElement("ha-map");
+        // The map's own entity markers, such as the vehicle's, smaller than their
+        // usual 48px, to leave the stops around them in view; the map anchors
+        // them to match
+        this._map.style.setProperty("--ha-marker-size", "34px");
+        this._map.style.setProperty("--ha-marker-font-size", "16px");
         container.append(this._map);
       }
       this._map.hass = this._hass;
@@ -703,8 +709,9 @@ if (typeof customElements !== "undefined" && !customElements.get(CARD_TYPE)) {
             raised: marker.next,
           })
         );
-        // Above the other raised markers too, such as the vehicle when selected
-        if (marker.next) element.style.zIndex = "2";
+        // Above the vehicle's marker (the next stop above the other stops), and
+        // still under the map's controls, at 2
+        element.style.zIndex = marker.next ? "2" : "1";
         this._relabels.set(marker.number, relabel);
       }
       this._routeEngine = engine;
