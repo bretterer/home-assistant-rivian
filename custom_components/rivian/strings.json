@@ -1682,7 +1682,7 @@
       "message": "Send either a location or a destination, not both"
     },
     "location_failed": {
-      "message": "Couldn't send the location to Rivian: {error}"
+      "message": "Couldn't send the location or destination to Rivian: {error}"
     },
     "location_rejected": {
       "message": "Rivian didn't accept the location or destination"

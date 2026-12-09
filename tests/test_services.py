@@ -572,7 +572,14 @@ def test_send_location_schema_rejects(hass: SimpleNamespace) -> None:
 def test_send_location_schema_leaves_both_to_the_action(hass: SimpleNamespace) -> None:
     """The schema doesn't exclude either field, so the action's own error is shown."""
     schema = _register(hass)[1][services.SERVICE_SEND_LOCATION]
+    # a plain dict schema: no wrapper (vol.All, a schema-wide validator) that
+    # could refuse both, and neither key exclusive
+    assert isinstance(schema, vol.Schema)
+    assert isinstance(schema.schema, dict)
     assert not any(isinstance(key, vol.Exclusive) for key in schema.schema)
+    # a destination passes along with the device ID (the location validators are
+    # stubbed in these tests)
+    assert schema({"device_id": "d", "destination": "x"})["destination"] == "x"
 
 
 async def test_send_location_refuses_location_and_destination(
