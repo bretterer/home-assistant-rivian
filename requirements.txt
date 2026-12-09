@@ -2,7 +2,7 @@
 homeassistant>=2026.11.0
 
 # Integration
-rivian-python-client[ble]==2.7.0b3
+rivian-python-client[ble]==2.7.0
 
 # Development
 colorlog
