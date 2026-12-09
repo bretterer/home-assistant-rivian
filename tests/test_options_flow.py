@@ -289,7 +289,10 @@ async def test_cached_account_without_a_controlled_key_loads_again(
         ),
     )
     registry = MagicMock()
-    registry.async_get.return_value = MagicMock(identifiers={(DOMAIN, "truck")})
+    # a vehicle's device has its VIN as well
+    registry.async_get.return_value = MagicMock(
+        identifiers={(DOMAIN, "VIN123"), (DOMAIN, "truck")}
+    )
     fresh = MagicMock(data=None)
     fresh.async_refresh = AsyncMock()
     with (
