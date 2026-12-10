@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
 import pytest
 
@@ -21,6 +21,7 @@ async def test_vehicles_stop_before_the_client_closes() -> None:
     api = SimpleNamespace(close=AsyncMock(side_effect=lambda: order.append("api")))
     hass = SimpleNamespace(
         data={},
+        services=SimpleNamespace(has_service=lambda *_: False),
         config_entries=SimpleNamespace(
             async_unload_platforms=AsyncMock(return_value=True),
             async_loaded_entries=lambda domain: [],
@@ -36,6 +37,43 @@ async def test_vehicles_stop_before_the_client_closes() -> None:
     assert await rivian.async_unload_entry(hass, entry)
 
     assert order == ["vehicle", "api"]
+
+
+def _unloading_hass(*others: Any) -> SimpleNamespace:
+    return SimpleNamespace(
+        data={rivian.DOMAIN: {}},
+        services=SimpleNamespace(has_service=lambda *args: False),
+        config_entries=SimpleNamespace(
+            async_unload_platforms=AsyncMock(return_value=True),
+            async_loaded_entries=lambda domain: list(others),
+        ),
+    )
+
+
+def _unloading_entry(entry_id: str = "entry") -> SimpleNamespace:
+    return SimpleNamespace(
+        entry_id=entry_id,
+        runtime_data=SimpleNamespace(
+            api=SimpleNamespace(close=AsyncMock()),
+            vehicle_coordinators={},
+            drive_trackers={},
+        ),
+    )
+
+
+async def test_last_unload_stops_loading_the_cards() -> None:
+    """The analytics cards aren't loaded in the frontend once no entry runs."""
+    hass = _unloading_hass()
+    with patch.object(rivian, "async_unload_analytics_cards") as unload_cards:
+        assert await rivian.async_unload_entry(hass, _unloading_entry())
+    unload_cards.assert_called_once_with(hass)
+
+
+async def test_cards_stay_while_another_entry_is_loaded() -> None:
+    hass = _unloading_hass(SimpleNamespace(entry_id="other"))
+    with patch.object(rivian, "async_unload_analytics_cards") as unload_cards:
+        assert await rivian.async_unload_entry(hass, _unloading_entry())
+    unload_cards.assert_not_called()
 
 
 class _Client:
@@ -228,6 +266,7 @@ async def test_one_vehicle_failing_to_stop_still_closes_the_client() -> None:
     api = SimpleNamespace(close=AsyncMock(side_effect=lambda: order.append("api")))
     hass = SimpleNamespace(
         data={},
+        services=SimpleNamespace(has_service=lambda *_: False),
         config_entries=SimpleNamespace(
             async_unload_platforms=AsyncMock(return_value=True),
             async_loaded_entries=lambda domain: [],
