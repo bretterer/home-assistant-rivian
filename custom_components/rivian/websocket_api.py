@@ -15,8 +15,8 @@ must never touch SQLite. For ``days > 90`` it goes through
 than the cache holds.
 
 ``rivian/analytics/summary`` serves rolling/all-time aggregate stats (7d,
-30d, 365d, all-time) plus the most recent drive, for per-vehicle
-overview cards.
+30d, 365d, all-time) plus the most recent drive, for the Overview tab's
+per-vehicle card.
 
 None of this bulk data is ever attached to entity state attributes; the
 recorder's 16 KiB attribute limit and the state DB are irrelevant here.
@@ -26,9 +26,10 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable
-from datetime import datetime
+from datetime import date, datetime
 from functools import wraps
 import inspect
+import json
 import logging
 from typing import Any, Final
 
@@ -36,6 +37,8 @@ import voluptuous as vol
 
 from homeassistant.components import websocket_api
 from homeassistant.core import Event, HomeAssistant, callback
+from homeassistant.helpers import entity_registry as er
+from homeassistant.util import dt as dt_util
 
 from .const import (
     CONF_ANALYTICS_ALL_USERS,
@@ -53,14 +56,46 @@ from .drive_models import (
     VampireDrainRecord,
 )
 from .drive_storage import DriveStore
+from .places import DATASET_REAL, DATASETS, PLACE_CATEGORIES, category_options
 
 _LOGGER = logging.getLogger(__name__)
 
+WS_TYPE_VEHICLES_LIST: Final[str] = "rivian/vehicles/list"
 WS_TYPE_ANALYTICS_SERIES: Final[str] = "rivian/analytics/series"
 WS_TYPE_ANALYTICS_DRIVES: Final[str] = "rivian/analytics/drives"
 WS_TYPE_ANALYTICS_DRIVE: Final[str] = "rivian/analytics/drive"
 WS_TYPE_ANALYTICS_SUMMARY: Final[str] = "rivian/analytics/summary"
+WS_TYPE_ANALYTICS_CALENDAR: Final[str] = "rivian/analytics/calendar"
+WS_TYPE_ANALYTICS_DAY: Final[str] = "rivian/analytics/day"
+WS_TYPE_ANALYTICS_HEAT: Final[str] = "rivian/analytics/heat"
+WS_TYPE_ANALYTICS_HEAT_TILE: Final[str] = "rivian/analytics/heat_tile"
 WS_TYPE_ANALYTICS_SUBSCRIBE: Final[str] = "rivian/analytics/subscribe"
+WS_TYPE_ANALYTICS_DELETE_DRIVE: Final[str] = "rivian/analytics/delete_drive"
+WS_TYPE_ANALYTICS_DELETE_DAY: Final[str] = "rivian/analytics/delete_day"
+WS_TYPE_ANALYTICS_DELETE_VEHICLE_HISTORY: Final[str] = (
+    "rivian/analytics/delete_vehicle_history"
+)
+WS_TYPE_PLACES_LIST: Final[str] = "rivian/places/list"
+WS_TYPE_PLACES_STAYS: Final[str] = "rivian/places/stays"
+WS_TYPE_PLACES_UPDATE: Final[str] = "rivian/places/update"
+WS_TYPE_PLACES_CREATE: Final[str] = "rivian/places/create"
+WS_TYPE_PLACES_MERGE: Final[str] = "rivian/places/merge"
+WS_TYPE_PLACES_REBUILD: Final[str] = "rivian/places/rebuild"
+WS_TYPE_PLACES_DELETE: Final[str] = "rivian/places/delete"
+WS_TYPE_ROUTES_LIST: Final[str] = "rivian/routes/list"
+WS_TYPE_ROUTES_ROUTE: Final[str] = "rivian/routes/route"
+WS_TYPE_ROUTES_RENAME: Final[str] = "rivian/routes/rename"
+ROUTE_NAME_MAX_LEN: Final[int] = 80
+VALID_HEAT_PERIODS: Final[tuple[str, ...]] = ("all", "year", "month")
+# Places and routes belong to no vehicle: ``dataset`` ('real' by default) picks
+# the data, and ``vin`` stays accepted as an alias that implies its dataset.
+_DATASET_FIELDS: Final[dict[Any, Any]] = {
+    vol.Optional("vin"): str,
+    vol.Optional("dataset"): vol.In(DATASETS),
+}
+PLACE_RADIUS_MIN: Final[float] = 25.0
+PLACE_RADIUS_MAX: Final[float] = 1000.0
+PLACE_NAME_MAX_LEN: Final[int] = 80
 SUMMARY_WINDOWS: Final[tuple[tuple[str, int | None], ...]] = (
     ("7d", 7),
     ("30d", 30),
@@ -70,15 +105,27 @@ SUMMARY_WINDOWS: Final[tuple[tuple[str, int | None], ...]] = (
 VALID_SERIES_KEYS: Final[tuple[str, ...]] = (
     "drives",
     "chunks",
-    # "segments" is a legacy alias for "chunks", from before the
-    # segment->chunk rename; clients still requesting it keep working.
-    "segments",
     "vampire",
     "dcfc",
     "speed_bins",
 )
 MAX_CHUNKS: Final[int] = 600
 
+# Per-vehicle categorical colors, (light, dark) per slot, in the dataviz
+# skill's fixed categorical order (references/palette.md). A vehicle's slot is
+# persisted in the analytics DB's ``meta`` row below so its color never moves
+# when other vehicles are added or removed.
+VEHICLE_PALETTE: Final[tuple[tuple[str, str], ...]] = (
+    ("#2a78d6", "#3987e5"),  # blue
+    ("#eb6834", "#d95926"),  # orange
+    ("#1baf7a", "#199e70"),  # aqua
+    ("#eda100", "#c98500"),  # yellow
+    ("#e87ba4", "#d55181"),  # magenta
+    ("#008300", "#008300"),  # green
+    ("#4a3aa7", "#9085e9"),  # violet
+    ("#e34948", "#e66767"),  # red
+)
+VEHICLE_COLORS_META_KEY: Final[str] = "vehicle_colors"
 MAX_DCFC_SAMPLES: Final[int] = 60
 SERIES_CACHE_MAX_DAYS: Final[int] = 90
 
@@ -202,6 +249,56 @@ def _resolve_stores(
     return stores, multi
 
 
+def _vehicle_letter(index: int) -> str:
+    """A, B, ... Z, AA, AB, ... for the vehicle at ``index``."""
+    letters = ""
+    index += 1
+    while index > 0:
+        index, rem = divmod(index - 1, 26)
+        letters = chr(65 + rem) + letters
+    return letters
+
+
+def assign_vehicle_slots(stored: dict[str, int], vins: list[str]) -> dict[str, int]:
+    """Stable palette slots: a VIN keeps its slot for good, even while absent.
+
+    A vehicle can be missing for a while (its config entry reloading,
+    car removed and re-added), and it should come back in the same color, so
+    absent VINs keep their stored slot. A new VIN takes the lowest slot no
+    known VIN holds; once every slot is held, the lowest one no *present*
+    vehicle uses; and with more present vehicles than slots, the least-used
+    one is shared.
+    """
+    size = len(VEHICLE_PALETTE)
+    slots = {vin: slot for vin, slot in stored.items() if slot in range(size)}
+    for vin in vins:
+        if vin in slots:
+            continue
+        held = set(slots.values())
+        present = [slots[v] for v in vins if v in slots]
+        unheld = [i for i in range(size) if i not in held]
+        unused_now = [i for i in range(size) if i not in present]
+        if unheld:
+            slots[vin] = unheld[0]
+        elif unused_now:
+            slots[vin] = unused_now[0]
+        else:
+            slots[vin] = min(range(size), key=lambda i: (present.count(i), i))
+    return slots
+
+
+def _parse_slots(raw: str | None) -> dict[str, int]:
+    if not raw:
+        return {}
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    return {str(k): v for k, v in data.items() if isinstance(v, int)}
+
+
 def _decimate(samples: list[Any], limit: int) -> list[Any]:
     """Evenly downsample a sequence to at most ``limit`` items, keeping first/last."""
     count = len(samples)
@@ -226,10 +323,11 @@ def _bin_value(value: Any, attr: str) -> float:
     return 0.0
 
 
-# The drive and chunk shapes below are the chart-ready contract that frontends
-# read (e.g. d.distance, d.efficiency, d.temp_f).
+# The drive and chunk shapes below are a contract with the chart expressions
+# in dashboard_generator.py (they read e.g. d.distance, d.efficiency, d.temp_f);
+# tests/test_websocket_api.py fails if a chart reads a field this doesn't send.
 def _drive_chart_dict(drive: DriveRecord) -> dict[str, Any]:
-    """Shape a drive the way chart expressions read it."""
+    """Shape a drive the way the dashboard's chart expressions read it."""
     temp = drive.integrated_temperature_f
     return {
         "drive_id": drive.drive_id,
@@ -283,7 +381,7 @@ def _build_series_payload(
     if "drives" in series:
         payload["drives"] = [_drive_chart_dict(d) for d in drive_list]
 
-    if "chunks" in series or "segments" in series:
+    if "chunks" in series:
         chunks = [
             _chunk_chart_dict(chunk, drive)
             for drive in drive_list
@@ -291,11 +389,7 @@ def _build_series_payload(
         ]
         if limit_chunks:
             chunks = chunks[-MAX_CHUNKS:]
-        if "chunks" in series:
-            payload["chunks"] = chunks
-        if "segments" in series:
-            # Legacy alias: see the comment on VALID_SERIES_KEYS above.
-            payload["segments"] = chunks
+        payload["chunks"] = chunks
 
     if "speed_bins" in series:
         payload["speed_bins"] = store.speed_bin_totals
@@ -334,7 +428,7 @@ def _merge_series_payloads(
 ) -> dict[str, Any]:
     """Merge per-VIN series payloads into one, tagging every item with ``vin``.
 
-    List series (drives/chunks/segments/vampire/dcfc) are concatenated and
+    List series (drives/chunks/vampire/dcfc) are concatenated and
     re-sorted by time (``MAX_CHUNKS`` applies to the merged chunks, keeping
     the newest); ``speed_bins`` are summed per bin.
     """
@@ -357,7 +451,7 @@ def _merge_series_payloads(
                 slot["seconds"] = round(slot["seconds"], 0)
             continue
         value.sort(key=_ts_key)
-        if key in ("chunks", "segments"):
+        if key == "chunks":
             merged[key] = value[-MAX_CHUNKS:]
     return merged
 
@@ -639,6 +733,175 @@ async def _websocket_analytics_summary(
 
 
 @_require_analytics_viewer
+@websocket_api.async_response
+async def _websocket_analytics_calendar(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """Handle the ``rivian/analytics/calendar`` WebSocket command.
+
+    Groups the drives into an All time -> years -> months -> days tree,
+    by local calendar day in Home Assistant's configured time zone. With
+    ``vins`` the tree is combined and every node (``totals`` and each
+    year/month/day) also has ``by_vin: {vin: {drives, miles}}``.
+    """
+    resolved = _resolve_stores(hass, connection, msg)
+    if resolved is None:
+        return
+    stores, multi = resolved
+
+    year = msg.get("year")
+    month = msg.get("month")
+    if month is not None and year is None:
+        connection.send_error(msg["id"], "invalid_format", "'month' requires 'year'")
+        return
+
+    tz = dt_util.get_default_time_zone()
+    extra: dict[str, Any] = {"vins": [s.vin for s in stores]} if multi else {}
+    payload = await stores[0].async_calendar(
+        tz, year, month, msg.get("include_micro", False), **extra
+    )
+    connection.send_result(msg["id"], payload)
+
+
+def _combine_day_totals(totals: list[dict[str, Any]]) -> dict[str, Any]:
+    """Combine per-vehicle day totals (miles/kWh summed, efficiency recomputed)."""
+    miles = sum(float(t.get("miles") or 0.0) for t in totals)
+    energy = sum(float(t.get("energy_kwh") or 0.0) for t in totals)
+    firsts = [t["first_ts"] for t in totals if t.get("first_ts") is not None]
+    lasts = [t["last_ts"] for t in totals if t.get("last_ts") is not None]
+    return {
+        "drives": sum(int(t.get("drives") or 0) for t in totals),
+        "miles": round(miles, 1),
+        "hours": round(sum(float(t.get("hours") or 0.0) for t in totals), 2),
+        "energy_kwh": round(energy, 2),
+        "efficiency_mi_kwh": round(miles / energy, 2) if energy > 0 else None,
+        "with_route": sum(int(t.get("with_route") or 0) for t in totals),
+        "first_ts": min(firsts) if firsts else None,
+        "last_ts": max(lasts) if lasts else None,
+    }
+
+
+@_require_analytics_viewer
+@websocket_api.async_response
+async def _websocket_analytics_day(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """Handle the ``rivian/analytics/day`` WebSocket command (one calendar day).
+
+    With ``vins``: ``{date, totals (combined), segments (all vehicles merged,
+    time-sorted, each tagged "vin"), vehicles: {vin: {start, end, stops, gaps,
+    prior_tail, totals}}}``. Stops, gaps and prior_tail stay per vehicle.
+    """
+    resolved = _resolve_stores(hass, connection, msg)
+    if resolved is None:
+        return
+    stores, multi = resolved
+
+    try:
+        day = date.fromisoformat(msg["date"])
+    except ValueError:
+        connection.send_error(
+            msg["id"], "invalid_format", f"Invalid date {msg['date']!r}"
+        )
+        return
+
+    tz = dt_util.get_default_time_zone()
+    include_micro = msg.get("include_micro", False)
+    payloads = [await store.async_day(tz, day, include_micro) for store in stores]
+    if not multi:
+        payload = payloads[0]
+        for segment in payload["segments"]:
+            segment.pop("sort_ts", None)
+        connection.send_result(msg["id"], payload)
+        return
+
+    segments: list[dict[str, Any]] = []
+    vehicles: dict[str, Any] = {}
+    for store, payload in zip(stores, payloads, strict=True):
+        for segment in payload["segments"]:
+            segment["vin"] = store.vin
+            segments.append(segment)
+        vehicles[store.vin] = {
+            key: payload.get(key)
+            for key in ("start", "end", "stops", "gaps", "prior_tail", "totals")
+        }
+    segments.sort(key=lambda seg: seg.get("sort_ts") or 0.0)
+    for segment in segments:
+        segment.pop("sort_ts", None)
+    connection.send_result(
+        msg["id"],
+        {
+            "date": day.isoformat(),
+            "totals": _combine_day_totals([p["totals"] for p in payloads]),
+            "segments": segments,
+            "vehicles": vehicles,
+        },
+    )
+
+
+@_require_analytics_viewer
+@websocket_api.async_response
+async def _websocket_analytics_heat(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """Handle the ``rivian/analytics/heat`` WebSocket command (road-heat summary).
+
+    With ``vins`` the result describes the cell-wise merged grid (bbox union,
+    summed drive count); the payload shape is unchanged.
+    """
+    resolved = _resolve_stores(hass, connection, msg)
+    if resolved is None:
+        return
+    stores, multi = resolved
+
+    try:
+        extra: dict[str, Any] = {"vins": [s.vin for s in stores]} if multi else {}
+        payload = await stores[0].async_heat_info(
+            msg["period"], msg.get("key"), **extra
+        )
+    except ValueError as err:
+        connection.send_error(msg["id"], "invalid_format", str(err))
+        return
+    connection.send_result(msg["id"], payload)
+
+
+@_require_analytics_viewer
+@websocket_api.async_response
+async def _websocket_analytics_heat_tile(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """Handle the ``rivian/analytics/heat_tile`` WebSocket command (one XYZ tile)."""
+    resolved = _resolve_stores(hass, connection, msg)
+    if resolved is None:
+        return
+    stores, multi = resolved
+
+    extra: dict[str, Any] = {"vins": [s.vin for s in stores]} if multi else {}
+    try:
+        payload = await stores[0].async_heat_tile(
+            msg["period"],
+            msg.get("key"),
+            msg["z"],
+            msg["x"],
+            msg["y"],
+            msg.get("margin", 0),
+            **extra,
+        )
+    except ValueError as err:
+        connection.send_error(msg["id"], "invalid_format", str(err))
+        return
+    connection.send_result(msg["id"], payload)
+
+
+@_require_analytics_viewer
 @callback
 def _websocket_analytics_subscribe(
     hass: HomeAssistant,
@@ -671,6 +934,403 @@ def _websocket_analytics_subscribe(
     connection.send_result(msg["id"])
 
 
+@_require_analytics_viewer
+@websocket_api.async_response
+async def _websocket_vehicles_list(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """Handle ``rivian/vehicles/list``: the vehicles in display order.
+
+    Vehicles in config order. Letters A, B, C... follow
+    that order; colors come from a persisted, stable palette slot per VIN.
+    """
+    from .dashboard_generator import _model_str
+
+    registry = er.async_get(hass)
+    entries: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for config_entry in hass.config_entries.async_loaded_entries(DOMAIN):
+        for v_info in config_entry.runtime_data.vehicles.values():
+            vin = str(v_info.get("vin") or "")
+            if not vin or vin in seen:
+                continue
+            seen.add(vin)
+            picture = registry.async_get_entity_id("image", DOMAIN, f"{vin}-picture")
+            entries.append(
+                {
+                    "vin": vin,
+                    "name": str(v_info.get("name") or v_info.get("model") or "Rivian"),
+                    "model": _model_str(v_info),
+                    "picture_entity": picture if isinstance(picture, str) else None,
+                }
+            )
+
+    vins = [e["vin"] for e in entries]
+    meta_store = next((s for s in (_find_store(hass, v) for v in vins) if s), None)
+    stored: dict[str, int] = {}
+    if meta_store is not None:
+        stored = _parse_slots(await meta_store.async_get_meta(VEHICLE_COLORS_META_KEY))
+    slots = assign_vehicle_slots(stored, vins)
+    if meta_store is not None and slots != stored:
+        await meta_store.async_set_meta(VEHICLE_COLORS_META_KEY, json.dumps(slots))
+
+    for index, entry in enumerate(entries):
+        light, dark = VEHICLE_PALETTE[slots[entry["vin"]]]
+        entry["letter"] = _vehicle_letter(index)
+        entry["color"] = light
+        entry["color_dark"] = dark
+    connection.send_result(msg["id"], entries)
+
+
+@websocket_api.require_admin
+@websocket_api.async_response
+async def _websocket_analytics_delete_drive(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """Handle the ``rivian/analytics/delete_drive`` WebSocket command. Admin only."""
+    vin: str = msg["vin"]
+    store = _find_store(hass, vin)
+    if store is None:
+        _not_found(connection, msg["id"], vin)
+        return
+    result = await store.async_delete_drive(msg["drive_id"])
+    connection.send_result(msg["id"], result)
+
+
+@websocket_api.require_admin
+@websocket_api.async_response
+async def _websocket_analytics_delete_day(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """Handle the ``rivian/analytics/delete_day`` WebSocket command. Admin only."""
+    vin: str = msg["vin"]
+    store = _find_store(hass, vin)
+    if store is None:
+        _not_found(connection, msg["id"], vin)
+        return
+    try:
+        day = date.fromisoformat(msg["date"])
+    except ValueError:
+        connection.send_error(
+            msg["id"], "invalid_format", f"Invalid date {msg['date']!r}"
+        )
+        return
+    tz = dt_util.get_default_time_zone()
+    result = await store.async_delete_day(tz, day)
+    connection.send_result(msg["id"], result)
+
+
+@websocket_api.require_admin
+@websocket_api.async_response
+async def _websocket_analytics_delete_vehicle_history(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """Handle the ``rivian/analytics/delete_vehicle_history`` WebSocket command. Admin only."""
+    vin: str = msg["vin"]
+    store = _find_store(hass, vin)
+    if store is None:
+        _not_found(connection, msg["id"], vin)
+        return
+    await store.async_delete_vehicle_history()
+    connection.send_result(msg["id"])
+
+
+def _dataset_stores(hass: HomeAssistant, dataset: str) -> list[DriveStore]:
+    """Return every DriveStore whose vehicle belongs to ``dataset``."""
+    if dataset != DATASET_REAL:
+        return []
+    stores: list[DriveStore] = []
+    for entry in hass.config_entries.async_loaded_entries(DOMAIN):
+        stores.extend(entry.runtime_data.drive_stores.values())
+    return stores
+
+
+def _dataset_target(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> tuple[DriveStore, str, list[str] | None] | None:
+    """Resolve a places/routes command to ``(store, dataset, vins)``.
+
+    Places and routes belong to no vehicle, so ``vin`` is no longer required:
+    ``dataset`` ('real' by default) picks the data. ``vin`` is still accepted as an alias that implies its vehicle's
+    dataset, and ``vins`` (reads only) names the vehicles whose visits/drives
+    to count -- vehicles of the other dataset are ignored. ``store`` is any
+    store of that dataset, used to run the (dataset-wide) operation.
+    On an unknown vehicle or an empty dataset this sends the error itself and
+    returns None.
+    """
+    vins: list[str] | None = list(msg["vins"]) if "vins" in msg else None
+    vin = msg.get("vin")
+    store: DriveStore | None = None
+    if vin is not None:
+        store = _find_store(hass, vin)
+        if store is None:
+            _not_found(connection, msg["id"], vin)
+            return None
+        dataset = DATASET_REAL
+    elif "dataset" in msg:
+        dataset = msg["dataset"]
+    elif vins:
+        if _find_store(hass, vins[0]) is None:
+            _not_found(connection, msg["id"], vins[0])
+            return None
+        dataset = DATASET_REAL
+    else:
+        dataset = DATASET_REAL
+    if vins is not None:
+        resolved, missing = _find_stores(hass, vins)
+        if missing is not None:
+            _not_found(connection, msg["id"], missing)
+            return None
+        vins = [s.vin for s in resolved] if dataset == DATASET_REAL else []
+    if store is None:
+        candidates = _dataset_stores(hass, dataset)
+        if not candidates:
+            connection.send_error(
+                msg["id"], "not_found", f"No vehicles in the {dataset} dataset"
+            )
+            return None
+        store = candidates[0]
+    return store, dataset, vins
+
+
+@_require_analytics_viewer
+@websocket_api.async_response
+async def _websocket_places_list(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """Handle the ``rivian/places/list`` WebSocket command. Open to all users.
+
+    Places are shared by the household. With ``vins`` the visit counts cover
+    only those vehicles and the list is filtered to the places they visit;
+    each place carries ``visits_by_vin``. The reply also carries the
+    category list (``categories``) the cards use for their pickers.
+    """
+    target = _dataset_target(hass, connection, msg)
+    if target is None:
+        return
+    store, dataset, vins = target
+    places = await store.async_list_places(vins)
+    connection.send_result(
+        msg["id"],
+        {
+            "places": places,
+            "categories": category_options(),
+            "dataset": dataset,
+        },
+    )
+
+
+@_require_analytics_viewer
+@websocket_api.async_response
+async def _websocket_places_stays(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """Handle the ``rivian/places/stays`` WebSocket command. Open to all users.
+
+    Every stay at one place (arrival/departure pairs, either side ``None`` when
+    it can't be paired), for the selected vehicles of the place's dataset. An
+    unknown or hidden place is ``not_found``.
+    """
+    target = _dataset_target(hass, connection, msg)
+    if target is None:
+        return
+    store, dataset, vins = target
+    place_id = msg["place_id"]
+    stays = await store.async_place_stays(place_id, vins)
+    if stays is None:
+        connection.send_error(
+            msg["id"], "not_found", f"No place {place_id} in the {dataset} dataset"
+        )
+        return
+    connection.send_result(
+        msg["id"], {"place_id": place_id, "dataset": dataset, "stays": stays}
+    )
+
+
+_PLACE_UPDATE_FIELDS: Final[tuple[str, ...]] = (
+    "name",
+    "category",
+    "radius_m",
+    "hidden",
+    "lat",
+    "lon",
+)
+
+
+@websocket_api.require_admin
+@websocket_api.async_response
+async def _websocket_places_update(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """Handle the ``rivian/places/update`` WebSocket command. Admin only."""
+    target = _dataset_target(hass, connection, msg)
+    if target is None:
+        return
+    store = target[0]
+    fields = {key: msg[key] for key in _PLACE_UPDATE_FIELDS if key in msg}
+    try:
+        await store.async_update_place(msg["place_id"], **fields)
+    except ValueError as err:
+        connection.send_error(msg["id"], "invalid_format", str(err))
+        return
+    connection.send_result(msg["id"])
+
+
+@websocket_api.require_admin
+@websocket_api.async_response
+async def _websocket_places_create(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """Handle the ``rivian/places/create`` WebSocket command. Admin only."""
+    target = _dataset_target(hass, connection, msg)
+    if target is None:
+        return
+    store = target[0]
+    place_id = await store.async_create_place(
+        msg["lat"],
+        msg["lon"],
+        msg["name"],
+        msg.get("radius_m"),
+        msg.get("category"),
+    )
+    connection.send_result(msg["id"], {"place_id": place_id})
+
+
+@websocket_api.require_admin
+@websocket_api.async_response
+async def _websocket_places_merge(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """Handle the ``rivian/places/merge`` WebSocket command. Admin only."""
+    target = _dataset_target(hass, connection, msg)
+    if target is None:
+        return
+    store = target[0]
+    await store.async_merge_places(msg["into"], msg["place_ids"])
+    connection.send_result(msg["id"])
+
+
+@websocket_api.require_admin
+@websocket_api.async_response
+async def _websocket_places_rebuild(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """Handle the ``rivian/places/rebuild`` WebSocket command. Admin only."""
+    target = _dataset_target(hass, connection, msg)
+    if target is None:
+        return
+    store = target[0]
+    result = await store.async_rebuild_places()
+    connection.send_result(msg["id"], result)
+    store._fire_dataset_updated()
+
+
+@websocket_api.require_admin
+@websocket_api.async_response
+async def _websocket_places_delete(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """Handle the ``rivian/places/delete`` WebSocket command. Admin only.
+
+    Deletes a ``user`` place outright, hides an ``auto`` suggestion (so it
+    won't be suggested again), or errors for a ``zone`` place -- those are
+    managed in Home Assistant zones.
+    """
+    target = _dataset_target(hass, connection, msg)
+    if target is None:
+        return
+    store = target[0]
+    try:
+        result = await store.async_delete_place(msg["place_id"])
+    except ValueError as err:
+        connection.send_error(msg["id"], "invalid_format", str(err))
+        return
+    connection.send_result(msg["id"], result)
+
+
+@_require_analytics_viewer
+@websocket_api.async_response
+async def _websocket_routes_list(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """Handle the ``rivian/routes/list`` WebSocket command. Open to all users.
+
+    Routes are shared; with ``vins`` only routes those vehicles drove come
+    back, ordered by *their* drive count (each car's favorites are its
+    most-driven routes).
+    """
+    target = _dataset_target(hass, connection, msg)
+    if target is None:
+        return
+    store, dataset, vins = target
+    routes = await store.async_list_routes(vins)
+    connection.send_result(msg["id"], {"routes": routes, "dataset": dataset})
+
+
+@_require_analytics_viewer
+@websocket_api.async_response
+async def _websocket_routes_route(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """Handle the ``rivian/routes/route`` WebSocket command. Open to all users."""
+    target = _dataset_target(hass, connection, msg)
+    if target is None:
+        return
+    store, _dataset, vins = target
+    route = await store.async_route_detail(msg["route_id"], vins)
+    if route is None:
+        connection.send_error(msg["id"], "not_found", f"No route {msg['route_id']}")
+        return
+    connection.send_result(msg["id"], {"route": route})
+
+
+@websocket_api.require_admin
+@websocket_api.async_response
+async def _websocket_routes_rename(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """Handle the ``rivian/routes/rename`` WebSocket command. Admin only."""
+    target = _dataset_target(hass, connection, msg)
+    if target is None:
+        return
+    store = target[0]
+    try:
+        await store.async_rename_route(msg["route_id"], msg.get("name"))
+    except ValueError as err:
+        connection.send_error(msg["id"], "invalid_format", str(err))
+        return
+    connection.send_result(msg["id"])
+
+
+@callback
 def async_register_websocket_api(hass: HomeAssistant) -> None:
     """Register the Rivian analytics WebSocket API commands.
 
@@ -681,6 +1341,14 @@ def async_register_websocket_api(hass: HomeAssistant) -> None:
     if domain_data.get(WS_API_REGISTERED_KEY):
         return
 
+    websocket_api.async_register_command(
+        hass,
+        WS_TYPE_VEHICLES_LIST,
+        _websocket_vehicles_list,
+        websocket_api.BASE_COMMAND_MESSAGE_SCHEMA.extend(
+            {vol.Required("type"): WS_TYPE_VEHICLES_LIST}
+        ),
+    )
     websocket_api.async_register_command(
         hass,
         WS_TYPE_ANALYTICS_SERIES,
@@ -733,11 +1401,243 @@ def async_register_websocket_api(hass: HomeAssistant) -> None:
     )
     websocket_api.async_register_command(
         hass,
+        WS_TYPE_ANALYTICS_CALENDAR,
+        _websocket_analytics_calendar,
+        _multi_vin_schema(
+            {
+                vol.Required("type"): WS_TYPE_ANALYTICS_CALENDAR,
+                vol.Optional("year"): int,
+                vol.Optional("month"): vol.All(vol.Coerce(int), vol.Range(1, 12)),
+                vol.Optional("include_micro", default=False): bool,
+            }
+        ),
+    )
+    websocket_api.async_register_command(
+        hass,
+        WS_TYPE_ANALYTICS_DAY,
+        _websocket_analytics_day,
+        _multi_vin_schema(
+            {
+                vol.Required("type"): WS_TYPE_ANALYTICS_DAY,
+                vol.Required("date"): str,
+                vol.Optional("include_micro", default=False): bool,
+            }
+        ),
+    )
+    websocket_api.async_register_command(
+        hass,
+        WS_TYPE_ANALYTICS_HEAT,
+        _websocket_analytics_heat,
+        _multi_vin_schema(
+            {
+                vol.Required("type"): WS_TYPE_ANALYTICS_HEAT,
+                vol.Required("period"): vol.In(VALID_HEAT_PERIODS),
+                vol.Optional("key"): vol.Any(str, None),
+            }
+        ),
+    )
+    websocket_api.async_register_command(
+        hass,
+        WS_TYPE_ANALYTICS_HEAT_TILE,
+        _websocket_analytics_heat_tile,
+        _multi_vin_schema(
+            {
+                vol.Required("type"): WS_TYPE_ANALYTICS_HEAT_TILE,
+                vol.Required("period"): vol.In(VALID_HEAT_PERIODS),
+                vol.Optional("key"): vol.Any(str, None),
+                vol.Required("z"): vol.All(vol.Coerce(int), vol.Range(0, 22)),
+                vol.Required("x"): vol.All(vol.Coerce(int), vol.Range(min=0)),
+                vol.Required("y"): vol.All(vol.Coerce(int), vol.Range(min=0)),
+                # Extra display cells around the tile, so drawn lines can join
+                # up across tile edges.
+                vol.Optional("margin", default=0): vol.All(
+                    vol.Coerce(int), vol.Range(0, 2)
+                ),
+            }
+        ),
+    )
+    websocket_api.async_register_command(
+        hass,
         WS_TYPE_ANALYTICS_SUBSCRIBE,
         _websocket_analytics_subscribe,
         _multi_vin_schema(
             {
                 vol.Required("type"): WS_TYPE_ANALYTICS_SUBSCRIBE,
+            }
+        ),
+    )
+    websocket_api.async_register_command(
+        hass,
+        WS_TYPE_ANALYTICS_DELETE_DRIVE,
+        _websocket_analytics_delete_drive,
+        websocket_api.BASE_COMMAND_MESSAGE_SCHEMA.extend(
+            {
+                vol.Required("type"): WS_TYPE_ANALYTICS_DELETE_DRIVE,
+                vol.Required("vin"): str,
+                vol.Required("drive_id"): str,
+            }
+        ),
+    )
+    websocket_api.async_register_command(
+        hass,
+        WS_TYPE_ANALYTICS_DELETE_DAY,
+        _websocket_analytics_delete_day,
+        websocket_api.BASE_COMMAND_MESSAGE_SCHEMA.extend(
+            {
+                vol.Required("type"): WS_TYPE_ANALYTICS_DELETE_DAY,
+                vol.Required("vin"): str,
+                vol.Required("date"): str,
+            }
+        ),
+    )
+    websocket_api.async_register_command(
+        hass,
+        WS_TYPE_ANALYTICS_DELETE_VEHICLE_HISTORY,
+        _websocket_analytics_delete_vehicle_history,
+        websocket_api.BASE_COMMAND_MESSAGE_SCHEMA.extend(
+            {
+                vol.Required("type"): WS_TYPE_ANALYTICS_DELETE_VEHICLE_HISTORY,
+                vol.Required("vin"): str,
+            }
+        ),
+    )
+    websocket_api.async_register_command(
+        hass,
+        WS_TYPE_PLACES_LIST,
+        _websocket_places_list,
+        websocket_api.BASE_COMMAND_MESSAGE_SCHEMA.extend(
+            {
+                vol.Required("type"): WS_TYPE_PLACES_LIST,
+                **_DATASET_FIELDS,
+                vol.Optional("vins"): vol.All([str], vol.Length(min=1)),
+            }
+        ),
+    )
+    websocket_api.async_register_command(
+        hass,
+        WS_TYPE_PLACES_STAYS,
+        _websocket_places_stays,
+        websocket_api.BASE_COMMAND_MESSAGE_SCHEMA.extend(
+            {
+                vol.Required("type"): WS_TYPE_PLACES_STAYS,
+                **_DATASET_FIELDS,
+                vol.Optional("vins"): vol.All([str], vol.Length(min=1)),
+                vol.Required("place_id"): vol.Coerce(int),
+            }
+        ),
+    )
+    websocket_api.async_register_command(
+        hass,
+        WS_TYPE_PLACES_UPDATE,
+        _websocket_places_update,
+        websocket_api.BASE_COMMAND_MESSAGE_SCHEMA.extend(
+            {
+                vol.Required("type"): WS_TYPE_PLACES_UPDATE,
+                **_DATASET_FIELDS,
+                vol.Required("place_id"): vol.Coerce(int),
+                vol.Optional("name"): vol.All(str, vol.Length(max=PLACE_NAME_MAX_LEN)),
+                vol.Optional("category"): vol.Any(vol.In(PLACE_CATEGORIES), None),
+                vol.Optional("radius_m"): vol.All(
+                    vol.Coerce(float), vol.Range(PLACE_RADIUS_MIN, PLACE_RADIUS_MAX)
+                ),
+                vol.Optional("hidden"): bool,
+                vol.Optional("lat"): vol.All(vol.Coerce(float), vol.Range(-90, 90)),
+                vol.Optional("lon"): vol.All(vol.Coerce(float), vol.Range(-180, 180)),
+            }
+        ),
+    )
+    websocket_api.async_register_command(
+        hass,
+        WS_TYPE_PLACES_CREATE,
+        _websocket_places_create,
+        websocket_api.BASE_COMMAND_MESSAGE_SCHEMA.extend(
+            {
+                vol.Required("type"): WS_TYPE_PLACES_CREATE,
+                **_DATASET_FIELDS,
+                vol.Required("lat"): vol.All(vol.Coerce(float), vol.Range(-90, 90)),
+                vol.Required("lon"): vol.All(vol.Coerce(float), vol.Range(-180, 180)),
+                vol.Required("name"): vol.All(str, vol.Length(max=PLACE_NAME_MAX_LEN)),
+                vol.Optional("radius_m"): vol.All(
+                    vol.Coerce(float), vol.Range(PLACE_RADIUS_MIN, PLACE_RADIUS_MAX)
+                ),
+                vol.Optional("category"): vol.Any(vol.In(PLACE_CATEGORIES), None),
+            }
+        ),
+    )
+    websocket_api.async_register_command(
+        hass,
+        WS_TYPE_PLACES_MERGE,
+        _websocket_places_merge,
+        websocket_api.BASE_COMMAND_MESSAGE_SCHEMA.extend(
+            {
+                vol.Required("type"): WS_TYPE_PLACES_MERGE,
+                **_DATASET_FIELDS,
+                vol.Required("into"): vol.Coerce(int),
+                vol.Required("place_ids"): [vol.Coerce(int)],
+            }
+        ),
+    )
+    websocket_api.async_register_command(
+        hass,
+        WS_TYPE_PLACES_REBUILD,
+        _websocket_places_rebuild,
+        websocket_api.BASE_COMMAND_MESSAGE_SCHEMA.extend(
+            {
+                vol.Required("type"): WS_TYPE_PLACES_REBUILD,
+                **_DATASET_FIELDS,
+            }
+        ),
+    )
+    websocket_api.async_register_command(
+        hass,
+        WS_TYPE_PLACES_DELETE,
+        _websocket_places_delete,
+        websocket_api.BASE_COMMAND_MESSAGE_SCHEMA.extend(
+            {
+                vol.Required("type"): WS_TYPE_PLACES_DELETE,
+                **_DATASET_FIELDS,
+                vol.Required("place_id"): vol.Coerce(int),
+            }
+        ),
+    )
+
+    websocket_api.async_register_command(
+        hass,
+        WS_TYPE_ROUTES_LIST,
+        _websocket_routes_list,
+        websocket_api.BASE_COMMAND_MESSAGE_SCHEMA.extend(
+            {
+                vol.Required("type"): WS_TYPE_ROUTES_LIST,
+                **_DATASET_FIELDS,
+                vol.Optional("vins"): vol.All([str], vol.Length(min=1)),
+            }
+        ),
+    )
+    websocket_api.async_register_command(
+        hass,
+        WS_TYPE_ROUTES_ROUTE,
+        _websocket_routes_route,
+        websocket_api.BASE_COMMAND_MESSAGE_SCHEMA.extend(
+            {
+                vol.Required("type"): WS_TYPE_ROUTES_ROUTE,
+                **_DATASET_FIELDS,
+                vol.Optional("vins"): vol.All([str], vol.Length(min=1)),
+                vol.Required("route_id"): vol.Coerce(int),
+            }
+        ),
+    )
+    websocket_api.async_register_command(
+        hass,
+        WS_TYPE_ROUTES_RENAME,
+        _websocket_routes_rename,
+        websocket_api.BASE_COMMAND_MESSAGE_SCHEMA.extend(
+            {
+                vol.Required("type"): WS_TYPE_ROUTES_RENAME,
+                **_DATASET_FIELDS,
+                vol.Required("route_id"): vol.Coerce(int),
+                vol.Optional("name"): vol.Any(
+                    vol.All(str, vol.Length(max=ROUTE_NAME_MAX_LEN)), None
+                ),
             }
         ),
     )

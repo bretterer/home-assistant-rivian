@@ -116,7 +116,10 @@ async def test_card_is_served_and_loaded() -> None:
         await frontend.async_register_cards(hass)
 
     (paths,) = hass.http.async_register_static_paths.call_args.args
-    assert paths == [(frontend.TRIP_CARD_URL, str(frontend.TRIP_CARD_PATH), True)]
+    assert paths == [
+        (frontend.TRIP_CARD_URL, str(frontend.TRIP_CARD_PATH), True),
+        (frontend.CARDS_URL, str(frontend.FRONTEND_DIR), True),
+    ]
     assert frontend.TRIP_CARD_PATH.is_file()
     url = add_js.call_args.args[1]
     assert (
