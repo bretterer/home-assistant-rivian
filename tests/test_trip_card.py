@@ -50,6 +50,7 @@ def test_destination_includes_route() -> None:
             "charging": False,
             "arrival": ARRIVAL,
             "next": True,
+            "arrival_state_of_charge": None,
         }
     ]
     assert attributes["trip_start"] == START
@@ -129,10 +130,73 @@ def test_stop_values_are_rounded() -> None:
     assert attributes["stops"][0]["latitude"] == 40.123457
     assert attributes["stops"][0]["longitude"] == -105.987654
 
+    assert attributes["stops"][0]["arrival_state_of_charge"] == 19
+    assert attributes["stops"][1]["arrival_state_of_charge"] == 67
+
     charging = sensor._waypoint_attributes(coor.get("waypoints")[0])
     assert charging["arrival_state_of_charge"] == 19
     assert charging["departure_state_of_charge"] is None
     assert charging["latitude"] == 40.123457
+
+
+def test_charging_stop_has_its_charge() -> None:
+    """A charging stop lists the charge it arrives and leaves with, and for how long."""
+    coor = coordinator(
+        {
+            "waypoints": [
+                {
+                    "type": "chargingStop",
+                    "label": "Main Street [Tesla]",
+                    "latitude": 40.5,
+                    "longitude": -105.0,
+                    "arrivalTime": START,
+                    "arrivalStateOfCharge": 19.6,
+                    "departureStateOfCharge": 80.2,
+                    "chargeDuration": 1800.0,
+                },
+                {
+                    "type": "place",
+                    "name": "Trailhead",
+                    "latitude": 40.0,
+                    "longitude": -105.3,
+                },
+            ]
+        }
+    )
+
+    charging, place = sensor._destination_attributes(coor)["stops"]
+    assert charging["charging"] is True
+    assert charging["arrival_state_of_charge"] == 20
+    assert charging["departure_state_of_charge"] == 80
+    assert charging["charge_duration"] == 1800.0
+    assert place.keys().isdisjoint({"departure_state_of_charge", "charge_duration"})
+
+
+def test_charging_stop_without_its_charge() -> None:
+    """A charging stop the vehicle sent no charge for lists it as unknown."""
+    coor = coordinator(
+        {
+            "waypoints": [
+                {
+                    "type": "chargingStop",
+                    "label": "Main Street [Tesla]",
+                    "latitude": 40.5,
+                    "longitude": -105.0,
+                },
+                {
+                    "type": "place",
+                    "name": "Trailhead",
+                    "latitude": 40.0,
+                    "longitude": -105.3,
+                },
+            ]
+        }
+    )
+
+    charging = sensor._destination_attributes(coor)["stops"][0]
+    assert charging["arrival_state_of_charge"] is None
+    assert charging["departure_state_of_charge"] is None
+    assert charging["charge_duration"] is None
 
 
 def test_route_is_not_recorded() -> None:
