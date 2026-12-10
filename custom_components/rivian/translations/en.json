@@ -9,6 +9,7 @@
       "invalid_auth": "Invalid authentication",
       "unknown": "Unexpected error",
       "invalid_otp": "The verification code is wrong or has expired",
+      "otp_expired": "That code expired, so Rivian sent a new one. Enter the new code.",
       "account_locked": "Rivian has temporarily locked this account after too many attempts; try again later"
     },
     "step": {

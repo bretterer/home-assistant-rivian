@@ -63,18 +63,16 @@ def _client() -> MagicMock:
     Rivian's login returns only a user session now: no access or refresh token.
     """
     client = MagicMock()
-    client._otp_needed = False
-    client._access_token = ""
-    client._refresh_token = ""
-    client._user_session_token = ""
+    client.otp_needed = False
+    client.user_session_token = ""
     client.create_csrf_token = AsyncMock()
     client.close = AsyncMock()
 
     async def authenticate(username: str, password: str) -> None:
-        client._user_session_token = "session"
+        client.user_session_token = "session"
 
     async def validate_otp(username: str, otp_code: str) -> None:
-        client._user_session_token = "otp-session"
+        client.user_session_token = "otp-session"
 
     client.authenticate = AsyncMock(side_effect=authenticate)
     client.validate_otp = AsyncMock(side_effect=validate_otp)
@@ -116,7 +114,7 @@ async def test_sign_in_with_a_code_and_only_a_user_session() -> None:
     client.authenticate.side_effect = None
 
     async def authenticate(username: str, password: str) -> None:
-        client._otp_needed = True
+        client.otp_needed = True
 
     client.authenticate.side_effect = authenticate
     flow = _flow(client)
@@ -135,7 +133,7 @@ async def test_sign_in_with_a_code_and_only_a_user_session() -> None:
 
 
 async def test_wrong_code_asks_again() -> None:
-    """A wrong or expired code shows the code field again, with an error."""
+    """A wrong code shows the code field again, with an error."""
     client = _client()
     client.validate_otp.side_effect = RivianInvalidOTP(400, {"errors": []})
     flow = _flow(client)
@@ -144,6 +142,62 @@ async def test_wrong_code_asks_again() -> None:
     result = await flow.async_step_user({CONF_OTP: "000000"})
     assert result["fields"] == [CONF_OTP]
     assert result["errors"] == {"base": "invalid_otp"}
+
+
+def _expired() -> RivianInvalidOTP:
+    return RivianInvalidOTP(
+        400,
+        {
+            "errors": [
+                {
+                    "extensions": {
+                        "code": "UNAUTHENTICATED",
+                        "reason": "OTP_TOKEN_EXPIRED",
+                    }
+                }
+            ]
+        },
+    )
+
+
+async def test_expired_code_challenge_signs_in_again() -> None:
+    """When the code challenge expired, sign in again so Rivian sends a new code."""
+    client = _client()
+    client.validate_otp.side_effect = [_expired(), None]
+
+    async def authenticate(username: str, password: str) -> None:
+        client.otp_needed = True
+
+    client.authenticate.side_effect = authenticate
+    flow = _flow(client)
+
+    result = await flow.async_step_user(dict(CREDENTIALS))
+    assert result["fields"] == [CONF_OTP]
+
+    result = await flow.async_step_user({CONF_OTP: "123456"})
+    assert result["fields"] == [CONF_OTP]
+    assert result["errors"] == {"base": "otp_expired"}
+    assert client.authenticate.await_count == 2
+    client.authenticate.assert_awaited_with(
+        CREDENTIALS[config_flow.CONF_USERNAME], CREDENTIALS[config_flow.CONF_PASSWORD]
+    )
+
+    client.user_session_token = "otp-session"
+    result = await flow.async_step_user({CONF_OTP: "654321"})
+    assert result["type"] == "create_entry"
+
+
+async def test_expired_code_challenge_sign_in_fails() -> None:
+    """If signing in again fails, the credentials form shows why."""
+    client = _client()
+    client.validate_otp.side_effect = _expired()
+    client.authenticate.side_effect = RivianInvalidCredentials(401, {})
+    flow = _flow(client)
+    flow._data.update(CREDENTIALS)
+
+    result = await flow.async_step_user({CONF_OTP: "123456"})
+    assert result["fields"] != [CONF_OTP]
+    assert result["errors"] == {"base": "invalid_auth"}
 
 
 async def test_code_not_verified_for_other_errors() -> None:
@@ -192,7 +246,7 @@ async def test_errors_cleared_on_the_next_try() -> None:
     result = await flow.async_step_user(dict(CREDENTIALS))
     assert result["errors"] == {"base": "invalid_auth"}
 
-    client._otp_needed = True
+    client.otp_needed = True
     result = await flow.async_step_user(dict(CREDENTIALS))
     assert result["fields"] == [CONF_OTP]
     assert result["errors"] == {}
