@@ -112,17 +112,14 @@ async def _add_key(
 def _login_client(otp_needed: bool) -> MagicMock:
     """A Rivian client double for the config flow login steps."""
     client = MagicMock()
-    client._otp_needed = False
-    client._access_token = None
+    client.otp_needed = False
 
     def _set_tokens() -> None:
-        client._access_token = "access"
-        client._refresh_token = "refresh"
-        client._user_session_token = "session"
+        client.user_session_token = "session"
 
     async def authenticate(username: str, password: str) -> None:
         if otp_needed:
-            client._otp_needed = True
+            client.otp_needed = True
         else:
             _set_tokens()
 
