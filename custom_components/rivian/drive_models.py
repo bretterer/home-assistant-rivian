@@ -147,6 +147,18 @@ class SpeedBinData:
         return cls()
 
 
+_CONDITION_KEYS: Final[tuple[str, ...]] = (
+    "wind_speed_mph",
+    "wind_dir_deg",
+    "headwind_mph",
+    "precip_mm",
+    "pressure_hpa",
+    "humidity_pct",
+    "air_density",
+    "expected_kwh",
+)
+
+
 @dataclass
 class DriveChunk:
     """Fixed-duration (e.g. 3-minute) driving chunk for speed-bin efficiency analysis."""
@@ -345,6 +357,17 @@ class DriveRecord:
     drive_modes: list[str] = field(default_factory=list)
     trailer: bool | None = None
     driver: str | None = None
+    # Driving conditions (drive_conditions.py): weather averaged over the drive
+    # and the model's expected battery energy for the route in those
+    # conditions. None until computed (live at finalize or by weather backfill).
+    wind_speed_mph: float | None = None
+    wind_dir_deg: float | None = None
+    headwind_mph: float | None = None
+    precip_mm: float | None = None
+    pressure_hpa: float | None = None
+    humidity_pct: float | None = None
+    air_density: float | None = None
+    expected_kwh: float | None = None
 
     def __post_init__(self) -> None:
         """Compute derived fields if not populated."""
@@ -451,6 +474,10 @@ class DriveRecord:
             data["trailer"] = self.trailer
         if self.driver is not None:
             data["driver"] = self.driver
+        for key in _CONDITION_KEYS:
+            value = getattr(self, key)
+            if value is not None:
+                data[key] = round(value, 4)
 
         return data
 
@@ -591,6 +618,11 @@ class DriveRecord:
                 bool(data["trailer"]) if data.get("trailer") is not None else None
             ),
             driver=(str(data["driver"]) if data.get("driver") is not None else None),
+            **{
+                key: float(data[key])
+                for key in _CONDITION_KEYS
+                if data.get(key) is not None
+            },
         )
 
 
@@ -665,6 +697,9 @@ MAX_DCFC_HISTORY_SESSIONS: Final[int] = 50
 # if it added at least this much charge and lasted at least this long; a blip
 # (a plug-in that barely charged) is dropped.
 AC_SESSION_MIN_SOC_GAIN_PCT: Final[float] = 1.0
+# An AC session averaging below this is Level 1 (120 V, at most ~1.9 kW);
+# at or above it, Level 2.
+AC_L1_MAX_KW: Final[float] = 2.0
 AC_SESSION_MIN_DURATION_S: Final[float] = 300.0
 # An AC session keeps no power curve, only a few coarse SoC points.
 AC_SESSION_MAX_SOC_POINTS: Final[int] = 20
@@ -739,6 +774,7 @@ class ChargingSessionRecord:
     kind: str | None = None
     lat: float | None = None
     lon: float | None = None
+    place_id: int | None = None
     source: str = "live"
     # Station details: from the Rivian app's session list or an OpenStreetMap
     # lookup (all None until known). ``is_home`` is None when unknown.
@@ -776,6 +812,7 @@ class ChargingSessionRecord:
             "kind": self.kind,
             "lat": self.lat,
             "lon": self.lon,
+            "place_id": self.place_id,
             "source": self.source,
             "vendor": self.vendor,
             "network": self.network,
@@ -806,6 +843,9 @@ class ChargingSessionRecord:
             kind=data.get("kind"),
             lat=float(data["lat"]) if data.get("lat") is not None else None,
             lon=float(data["lon"]) if data.get("lon") is not None else None,
+            place_id=(
+                int(data["place_id"]) if data.get("place_id") is not None else None
+            ),
             source=str(data.get("source") or "live"),
             vendor=data.get("vendor"),
             network=data.get("network"),
