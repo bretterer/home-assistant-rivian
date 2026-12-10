@@ -1,0 +1,8 @@
+// Both repositories in one window, inside the local-client container (the paths are
+// the container's). Open it there with File > Open Workspace from File...
+{
+  "folders": [
+    { "path": "/workspaces/home-assistant-rivian" },
+    { "path": "/workspaces/rivian-python-client" }
+  ]
+}

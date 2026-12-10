@@ -30,6 +30,8 @@ Use VS Code devcontainer (recommended) - opens at port 8123. The devcontainer au
 - Creates `config/` directory for HA configuration
 - Configures debug logging for `custom_components.rivian`
 
+To work on `rivian-python-client` at the same time, use the second container, `.devcontainer/local-client/`. It mounts `../rivian-python-client` and installs it in editable mode, labelled with the manifest's pinned version so HA doesn't reinstall it from PyPI (`.devcontainer/use-local-client`). `.devcontainer/local-client/rivian.code-workspace` opens both repos in one window inside that container.
+
 ## Architecture
 
 ### Core Components

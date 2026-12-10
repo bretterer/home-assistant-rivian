@@ -15,6 +15,8 @@
   "customizations": {
     "vscode": {
       "extensions": [
+        // The base image adds autopep8; ruff formats here
+        "-ms-python.autopep8",
         "charliermarsh.ruff",
         "esbenp.prettier-vscode",
         "github.vscode-pull-request-github",
