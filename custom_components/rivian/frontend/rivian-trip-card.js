@@ -215,9 +215,12 @@ const FLAG_PATH = "M14.4,6L14,4H5V21H7V14H12.6L13,16H20V6H14.4Z";
  * stop's name and arrival time shown on hover or keyboard focus, and toggled by
  * a tap. `onOpen`, if given, is called when the marker is activated (see the
  * click handler). Styled inline, as it's placed inside the map.
+ *
+ * Returns the element and `relabel`, which updates its name and arrival time in
+ * place, keeping an open tooltip and keyboard focus.
  */
 function markerElement(
-  { number, name, time, title: label, charging, next, destination },
+  { number, charging, next, destination, ...labels },
   { color, chargingColor, onOpen }
 ) {
   const element = document.createElement("div");
@@ -236,10 +239,10 @@ function markerElement(
   }
   // The map sets these for interactive markers too, and keeps ones already set
   element.setAttribute("role", "button");
-  element.setAttribute("aria-label", label);
   element.tabIndex = 0;
+  // Not positioned here: the map positions the marker (or its wrapper), and a
+  // position set on it would stack each marker below the ones before it
   Object.assign(element.style, {
-    position: "relative",
     // Fills the size the map gives it (some maps size only a wrapper)
     width: "100%",
     height: "100%",
@@ -258,14 +261,16 @@ function markerElement(
 
   const tooltip = document.createElement("div");
   const title = document.createElement("div");
-  title.textContent = name;
   title.style.fontWeight = "bold";
-  tooltip.append(title);
-  if (time) {
-    const arrival = document.createElement("div");
-    arrival.textContent = time;
-    tooltip.append(arrival);
-  }
+  const arrival = document.createElement("div");
+  tooltip.append(title, arrival);
+  const relabel = ({ name, time, title: label }) => {
+    element.setAttribute("aria-label", label);
+    title.textContent = name;
+    arrival.textContent = time ?? "";
+    arrival.hidden = !time;
+  };
+  relabel(labels);
   Object.assign(tooltip.style, {
     display: "none",
     position: "absolute",
@@ -339,7 +344,7 @@ function markerElement(
     else hide();
   });
   element.addEventListener("blur", hide);
-  return element;
+  return { element, relabel };
 }
 
 /** The entity IDs of every Rivian Destination sensor. */
@@ -372,17 +377,20 @@ function loadMap() {
     let timer;
     let loaded = false;
     try {
-      const helpers = await window.loadCardHelpers?.();
-      helpers?.createCardElement({ type: "map", entities: ["zone.home"] });
+      // Covers loading the card helpers too
       const timeout = new Promise((resolve) => {
         timer = setTimeout(() => resolve(false), MAP_LOAD_TIMEOUT_MS);
       });
-      loaded = await Promise.race([
-        customElements.whenDefined("ha-map").then(() => true),
-        timeout,
-      ]);
-    } catch (err) {
-      console.error("Rivian trip card: couldn't load the map", err);
+      const load = (async () => {
+        const helpers = await window.loadCardHelpers?.();
+        helpers?.createCardElement({ type: "map", entities: ["zone.home"] });
+        await customElements.whenDefined("ha-map");
+        return true;
+      })().catch((err) => {
+        console.error("Rivian trip card: couldn't load the map", err);
+        return false;
+      });
+      loaded = await Promise.race([load, timeout]);
     } finally {
       clearTimeout(timer);
     }
@@ -413,6 +421,8 @@ if (typeof customElements !== "undefined" && !customElements.get(CARD_TYPE)) {
       this._timingKey = undefined;
       this._engineRetries = 0;
       this._render();
+      // a mounted card's config can change without hass being set again
+      this._update();
     }
 
     set hass(hass) {
@@ -515,6 +525,11 @@ if (typeof customElements !== "undefined" && !customElements.get(CARD_TYPE)) {
       container.hidden = false;
       if (!this._map) {
         this._map = document.createElement("ha-map");
+        // The map's own entity markers, such as the vehicle's, smaller than their
+        // usual 48px, to leave the stops around them in view; the map anchors
+        // them to match
+        this._map.style.setProperty("--ha-marker-size", "34px");
+        this._map.style.setProperty("--ha-marker-font-size", "16px");
         container.append(this._map);
       }
       this._map.hass = this._hass;
@@ -560,10 +575,32 @@ if (typeof customElements !== "undefined" && !customElements.get(CARD_TYPE)) {
       const engineChanged = numbered && this._map._engine !== this._routeEngine;
       if (route && !this._map._engine && this.isConnected) this._retryForEngine();
       if (!viewChanged && !engineChanged && timingKey === this._timingKey) return;
+      // The stops without their times: when only the times change, the numbered
+      // markers are relabeled in place, so a tapped one's tooltip stays open (and
+      // a second tap opens its sensor) and keyboard focus isn't lost
+      const stopsKey = JSON.stringify(stops.map(({ arrival: _, ...stop }) => stop));
+      if (
+        !viewChanged &&
+        !engineChanged &&
+        numbered &&
+        this._relabels &&
+        stopsKey === this._stopsKey
+      ) {
+        this._timingKey = timingKey;
+        this._relabelStops(stops);
+        return;
+      }
       this._routeKey = route;
       this._entitiesKey = entitiesKey;
       this._timingKey = timingKey;
+      this._stopsKey = stopsKey;
       this._drawRoute({ route, tripStart, arrival, stops, nextStop });
+      if (numbered && this._map._engine === this._failedEngine) {
+        // Numbering the stops just failed: show the fallback's markers now
+        this._entitiesKey = undefined;
+        this._update();
+        return;
+      }
       if (!viewChanged) return;
 
       // The vehicle keeps the map's usual marker; without numbered stops, the
@@ -600,6 +637,7 @@ if (typeof customElements !== "undefined" && !customElements.get(CARD_TYPE)) {
       }
       this._routeHandles = undefined;
       this._routeEngine = undefined;
+      this._relabels = undefined;
     }
 
     _drawRoute({ route, tripStart, arrival, stops, nextStop }) {
@@ -635,30 +673,31 @@ if (typeof customElements !== "undefined" && !customElements.get(CARD_TYPE)) {
         style?.getPropertyValue("--dark-primary-color").trim() || "#03a9f4";
       const chargingColor =
         style?.getPropertyValue("--success-color").trim() || "#43a047";
-      const language = this._hass.locale?.language;
-      const timeOptions = timeFormatOptions(this._hass.locale, this._hass.config?.time_zone);
       const layer = buildRouteLayer(route, color);
       // Drawn for this engine even when there's no usable route, so it isn't
       // redrawn on every state update
       this._routeEngine = engine;
       if (!layer) return;
       this._routeHandles = [engine.addPath(layer)];
-      const markers = stopMarkers(stops, {
-        formatTime: (date) =>
-          date.toLocaleTimeString(language, timeOptions),
-      });
+      this._relabels = new Map();
+      const markers = stopMarkers(stops, { formatTime: this._formatTime() });
       // The next stop is placed last, on top of any stops it overlaps
       const ordered = [...markers.filter((m) => !m.next), ...markers.filter((m) => m.next)];
       for (const marker of ordered) {
         const size = marker.next ? 34 : 22;
-        const element = markerElement(marker, {
+        const { element, relabel } = markerElement(marker, {
           color,
           chargingColor,
           // The next stop opens the Next stop sensor, and the others the
           // Destination sensor, which lists every stop. The destination's flag
           // always opens the Destination sensor, even when it's also next.
+          // Looked up as it opens, as a marker is kept while only times change
           onOpen: () =>
-            this._openMoreInfo(marker.next && !marker.destination ? nextStop : undefined),
+            this._openMoreInfo(
+              marker.next && !marker.destination
+                ? this._relatedEntities().nextStop
+                : undefined
+            ),
         });
         this._routeHandles.push(
           engine.addMarker(element, marker.location, {
@@ -670,10 +709,26 @@ if (typeof customElements !== "undefined" && !customElements.get(CARD_TYPE)) {
             raised: marker.next,
           })
         );
-        // Above the other raised markers too, such as the vehicle when selected
-        if (marker.next) element.style.zIndex = "2";
+        // Above the vehicle's marker (the next stop above the other stops), and
+        // still under the map's controls, at 2
+        element.style.zIndex = marker.next ? "2" : "1";
+        this._relabels.set(marker.number, relabel);
       }
       this._routeEngine = engine;
+    }
+
+    /** Format an arrival time with the user's time settings. */
+    _formatTime() {
+      const language = this._hass.locale?.language;
+      const options = timeFormatOptions(this._hass.locale, this._hass.config?.time_zone);
+      return (date) => date.toLocaleTimeString(language, options);
+    }
+
+    /** Update the numbered markers' names and arrival times in place. */
+    _relabelStops(stops) {
+      for (const marker of stopMarkers(stops, { formatTime: this._formatTime() })) {
+        this._relabels.get(marker.number)?.(marker);
+      }
     }
 
     /** Open an entity's more-info dialog, by default the Destination sensor's. */

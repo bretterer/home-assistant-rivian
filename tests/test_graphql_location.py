@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from datetime import UTC, datetime, timedelta
+import re
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -139,6 +140,17 @@ def test_older_parallax_speed_is_ignored(coor: coordinator.VehicleCoordinator) -
     assert coor.data["gnssLocation"]["latitude"] == 40.2
 
 
+def test_impossible_parallax_speed_is_ignored(
+    coor: coordinator.VehicleCoordinator,
+) -> None:
+    parallax_fix(coor, T0, speed=10.0)
+
+    parallax_fix(coor, T0 + timedelta(minutes=1), lat=40.3, speed=80.02)
+
+    assert coor.data["gnssSpeed"]["value"] == 10.0
+    assert coor.data["gnssLocation"]["latitude"] == 40.3
+
+
 def test_newer_parallax_fix_replaces_graphql(
     coor: coordinator.VehicleCoordinator,
 ) -> None:
@@ -151,15 +163,23 @@ def test_newer_parallax_fix_replaces_graphql(
 
 
 def navigation_fix(
-    coor: coordinator.VehicleCoordinator, at: datetime, lat: float
+    coor: coordinator.VehicleCoordinator,
+    at: datetime,
+    lat: float,
+    speed: float = 25.0,
+    bearing: float = 180.0,
 ) -> None:
     """Deliver a trip_progress fix taken at `at`, received then."""
     with patch.object(coordinator.dt_util, "utcnow", return_value=at):
-        navigation_fix_resent(coor, at, lat)
+        navigation_fix_resent(coor, at, lat, speed, bearing)
 
 
 def navigation_fix_resent(
-    coor: coordinator.VehicleCoordinator, at: datetime, lat: float
+    coor: coordinator.VehicleCoordinator,
+    at: datetime,
+    lat: float,
+    speed: float = 25.0,
+    bearing: float = 180.0,
 ) -> None:
     """Deliver a trip_progress fix taken at `at`, received at the current time."""
     decoded = {
@@ -167,8 +187,8 @@ def navigation_fix_resent(
         "latitude": lat,
         "longitude": -111.7,
         "locationTime": at,
-        "speed": 25.0,
-        "bearing": 180.0,
+        "speed": speed,
+        "bearing": bearing,
     }
     message = {
         "payload": {
@@ -207,6 +227,96 @@ def test_parallax_position_is_ignored_while_navigating(
     assert coor.data["gnssLocation"]["latitude"] == 40.12
     assert coor.data["gnssLocation"]["timeStamp"] == T0 + timedelta(seconds=10)
     assert coor.data["gnssSpeed"]["value"] == 20.0
+
+
+def test_impossible_navigation_speed_is_ignored(
+    coor: coordinator.VehicleCoordinator,
+) -> None:
+    """Seen on a Gen 1 R1S (#397): one fix mid-drive said 231.57 m/s, while
+    its position and bearing were fine. The speed before it stays; the next
+    fix's speed is used again."""
+    navigating(coor)
+
+    navigation_fix(
+        coor, T0 + timedelta(seconds=15), lat=40.13, speed=231.57, bearing=283.9
+    )
+
+    assert coor.data["gnssLocation"]["latitude"] == 40.13
+    assert coor.data["gnssSpeed"]["value"] == 25.0
+    assert coor.data["gnssBearing"]["value"] == 283.9
+
+    navigation_fix(coor, T0 + timedelta(seconds=20), lat=40.14, speed=7.2)
+
+    assert coor.data["gnssSpeed"]["value"] == 7.2
+
+
+# Degrees of latitude in a meter
+METER = 1 / 111_195
+
+
+def test_navigation_speed_too_fast_for_the_distance_is_ignored(
+    coor: coordinator.VehicleCoordinator,
+) -> None:
+    """Seen on a Gen 1 R1S (#397): 48.24 m/s between slow fixes ~4 s apart.
+    Reaching that takes over 100 m; the vehicle moved 30 m."""
+    navigation_fix(coor, T0, lat=40.1, speed=4.7)
+
+    navigation_fix(coor, T0 + timedelta(seconds=4), lat=40.1 + 30 * METER, speed=48.24)
+
+    assert coor.data["gnssSpeed"]["value"] == 4.7
+    assert coor.data["gnssLocation"]["latitude"] == round(40.1 + 30 * METER, 6)
+
+
+@pytest.mark.parametrize(
+    ("previous_speed", "meters", "speed"),
+    [
+        # Highway driving
+        (35.0, 175, 35.0),
+        # Pulling away hard from a stop
+        (0.0, 50, 20.0),
+        # Stopped
+        (0.0, 0, 0.0),
+    ],
+)
+def test_navigation_speed_that_fits_the_distance_is_used(
+    coor: coordinator.VehicleCoordinator,
+    previous_speed: float,
+    meters: float,
+    speed: float,
+) -> None:
+    navigation_fix(coor, T0, lat=40.1, speed=previous_speed)
+
+    navigation_fix(
+        coor, T0 + timedelta(seconds=5), lat=40.1 + meters * METER, speed=speed
+    )
+
+    assert coor.data["gnssSpeed"]["value"] == speed
+
+
+def test_navigation_speed_is_not_checked_against_an_old_fix(
+    coor: coordinator.VehicleCoordinator,
+) -> None:
+    """Between fixes far apart, a short distance doesn't rule out a speed."""
+    navigation_fix(coor, T0, lat=40.1, speed=0.0)
+
+    navigation_fix(coor, T0 + timedelta(seconds=30), lat=40.1 + 30 * METER, speed=30.0)
+
+    assert coor.data["gnssSpeed"]["value"] == 30.0
+
+
+@pytest.mark.parametrize(
+    ("speed", "seconds", "meters"),
+    [
+        # Long enough to have been going that fast throughout
+        (48.0, 4, 104.0),
+        (22.0, 1, 16.5),
+        # Reachable from a stop
+        (11.0, 2, 5.5),
+        (0.0, 5, 0.0),
+    ],
+)
+def test_min_distance_for_speed(speed: float, seconds: float, meters: float) -> None:
+    assert coordinator.min_distance_for_speed(speed, seconds) == pytest.approx(meters)
 
 
 def test_graphql_position_is_ignored_while_navigating(
@@ -590,5 +700,7 @@ def test_position_fixes_are_logged_without_coordinates(
     )
     assert "-3.0 s from the shown GraphQL fix" in lines[2]
     assert "-85 m along its heading" in lines[2]
-    # (the other debug lines are redacted by Home Assistant, stubbed out here)
+    # (the other debug lines are redacted by Home Assistant, stubbed out here).
+    # Without the time since each fix, which counts up to now and can read 40.2
+    lines = [re.sub(r"received [\d.]+ s later", "", line) for line in lines]
     assert not any("40.2" in line or "111.8" in line for line in lines)

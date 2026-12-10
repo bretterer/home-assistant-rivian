@@ -89,8 +89,33 @@ def test_control_unavailable_once_key_unenrolled() -> None:
     entity.coordinator = MagicMock(vehicle_id="vehicle")
     entity.coordinator.config_entry.runtime_data.user_coordinator = user
     entity._config_entry = SimpleNamespace(options={"public_key": "key"})
+    entity._available = True
+    entity.async_write_ha_state = MagicMock()
 
     entity._handle_driver_update()
 
     assert entity._available is False
     entity.coordinator.has_paired_phone.assert_not_called()
+    # shown at once, not on the next vehicle update
+    entity.async_write_ha_state.assert_called_once()
+
+
+def test_key_availability_written_only_when_it_changes() -> None:
+    """A key enabled again in the Rivian app is shown; an unchanged one isn't rewritten."""
+    from custom_components.rivian.entity import RivianVehicleControlEntity
+
+    entity = object.__new__(RivianVehicleControlEntity)
+    user = MagicMock()
+    user.get_enrolled_phone_data.return_value = ("phone", {"vehicle": "identity"})
+    entity.coordinator = MagicMock(vehicle_id="vehicle")
+    entity.coordinator.config_entry.runtime_data.user_coordinator = user
+    entity.coordinator.has_paired_phone.return_value = True
+    entity._config_entry = SimpleNamespace(options={"public_key": "key"})
+    entity._available = False
+    entity.async_write_ha_state = MagicMock()
+
+    entity._handle_driver_update()
+    entity._handle_driver_update()
+
+    assert entity._available is True
+    entity.async_write_ha_state.assert_called_once()

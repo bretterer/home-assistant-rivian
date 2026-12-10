@@ -6,7 +6,7 @@ import asyncio
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import ANY, AsyncMock, MagicMock
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -103,6 +103,7 @@ def _coordinator(
     coordinator._precondition_cleanup_lock = asyncio.Lock()
     coordinator._precondition_cleanup_failed = False
     coordinator._precondition_timer = None
+    coordinator._departure_retry = None
     coordinator._reconcile_task = None
     coordinator._shutting_down = False
     coordinator._schedule_reconcile = MagicMock()
@@ -266,7 +267,25 @@ async def test_press_again_moves_the_current_schedule(clock: SimpleNamespace) ->
             },
             "departureSettings": {"comfortSettings": {"cabinTempCelsius": 22.5}},
         },
+        only_if=ANY,
     )
+    # checked again under the lock: renamed meanwhile, it's no longer HA's to move
+    still_current = coordinator.update_departure_schedule.await_args.kwargs["only_if"]
+    assert still_current(current)
+    assert not still_current({**current, "name": "Weekdays"})
+
+
+async def test_press_creates_one_if_the_current_one_changed_meanwhile(
+    clock: SimpleNamespace,
+) -> None:
+    """Such as renamed by a pending update: a new temporary schedule is created."""
+    coordinator, created = _coordinator([_schedule("S1", NOW + timedelta(minutes=10))])
+    coordinator.update_departure_schedule = AsyncMock(return_value=False)
+
+    await coordinator.precondition_now(30, 22.5)
+
+    assert len(created) == 1
+    assert created[0]["name"] == PRECONDITION_SCHEDULE_NAME
 
 
 async def test_press_after_departure_creates_a_new_one(
@@ -377,6 +396,8 @@ async def test_cleanup_rechecks_before_deleting(
     keep = coordinator.delete_departure_schedule.await_args.kwargs["keep"]
     assert keep(_schedule("S1", NOW + timedelta(minutes=30)))
     assert not keep(_schedule("S1", NOW - timedelta(hours=1)))
+    # renamed in the app, so no longer HA's
+    assert keep(_schedule("S1", NOW - timedelta(hours=1), "Weekdays"))
 
 
 async def test_failed_deletion_is_retried(
@@ -439,7 +460,7 @@ async def test_unload_during_cleanup_does_not_rearm(
     coordinator._reconcile_task = asyncio.create_task(
         coordinator._reconcile_and_cleanup()
     )
-    await deleting.wait()
+    await asyncio.wait_for(deleting.wait(), 5)
 
     await coordinator.async_shutdown()
     for _ in range(3):  # let the cancelled task finish unwinding

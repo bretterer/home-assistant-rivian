@@ -53,29 +53,61 @@ def _flow(options: dict[str, Any], keys: dict[str, bool]) -> Any:
     return flow
 
 
+CONTROL = {CONF_VEHICLE_CONTROL: ["device"]}
+
+
 @pytest.mark.parametrize(
-    ("keys", "menu"),
+    ("options", "keys", "menu"),
     [
-        ({}, ["settings", "add_key_truck", "add_key_suv"]),
+        ({}, {}, ["settings", "add_key_truck", "add_key_suv"]),
         (
+            {},
             {"truck": False},
             ["settings", "pair_key_truck", "add_key_suv", "remove_key_truck"],
         ),
-        ({"truck": True}, ["settings", "add_key_suv", "remove_key_truck"]),
+        (CONTROL, {"truck": True}, ["settings", "add_key_suv", "remove_key_truck"]),
         (
+            CONTROL,
             {"truck": True, "suv": True},
             ["settings", "remove_key_truck", "remove_key_suv"],
         ),
+        # left without vehicle control, as when an earlier version couldn't
+        # remove the key
+        (
+            {},
+            {"truck": True},
+            ["settings", "enable_key_truck", "add_key_suv", "remove_key_truck"],
+        ),
     ],
-    ids=["no-keys", "unpaired", "one-paired", "all-paired"],
+    ids=["no-keys", "unpaired", "one-paired", "all-paired", "paired-without-control"],
 )
-async def test_menu(keys: dict[str, bool], menu: list[str]) -> None:
-    """Each vehicle is listed: set up a key, pair it, or remove it."""
-    result = await _flow({}, keys).async_step_init()
+async def test_menu(
+    options: dict[str, Any], keys: dict[str, bool], menu: list[str]
+) -> None:
+    """Each vehicle is listed: set up a key, pair it, turn its control on, or remove it."""
+    result = await _flow(options, keys).async_step_init()
     assert list(result["menu"]) == menu
     assert result["menu"].get("add_key_suv", "Set up a phone key for SUV") == (
         "Set up a phone key for SUV"
     )
+
+
+async def test_enable_key_gives_back_vehicle_control() -> None:
+    """Without removing the key or pairing it again; saving reloads the entry."""
+    flow = _flow({"public_key": "public"}, {"truck": True})
+    await flow.async_step_init()
+    with patch.object(
+        config_flow.dr,
+        "async_get",
+        return_value=MagicMock(
+            async_get_or_create=MagicMock(return_value=MagicMock(id="truck-device"))
+        ),
+    ):
+        result = await flow.async_step_enable_key_truck()
+    assert result == {
+        "type": "create_entry",
+        "data": {"public_key": "public", CONF_VEHICLE_CONTROL: ["truck-device"]},
+    }
 
 
 async def test_vehicle_steps_confirm_with_back() -> None:
@@ -195,3 +227,89 @@ async def test_done_says_whether_controls_are_ready(result: Any, reason: str) ->
     flow.async_abort = lambda reason, **kwargs: {"type": "abort", "reason": reason}
 
     assert (await flow._async_pair_finished())["reason"] == reason
+
+
+@pytest.mark.parametrize("loaded", [True, False])
+async def test_added_key_not_loaded(loaded: bool) -> None:
+    """A key added but not loaded from Rivian isn't reported as not added.
+
+    Whether reloading the account fails or doesn't list the new key yet.
+    """
+    flow = _flow({"public_key": "public", "private_key": "private"}, {})
+    await flow.async_step_init()
+    flow.async_show_progress_done = MagicMock(
+        side_effect=lambda next_step_id: {"next": next_step_id}
+    )
+    flow._enroll_task = MagicMock(done=MagicMock(return_value=True))
+    api = MagicMock(enroll_phone=AsyncMock(return_value=True), close=AsyncMock())
+    flow._async_load = AsyncMock(return_value=loaded)
+    flow._vehicle_id = "truck"
+    with (
+        patch.object(config_flow, "get_rivian_api_from_entry", return_value=api),
+        patch.object(config_flow.dr, "async_get"),
+        patch.object(config_flow, "has_verified_2fa", return_value=True),
+        patch.object(config_flow, "get_pair_target", return_value=None),
+    ):
+        flow._enroll_task.result.return_value = await flow._async_enroll("truck")
+        assert await flow.async_step_add_key_confirm() == {
+            "next": "pair_key" if loaded else "enroll_failed"
+        }
+        result = await (
+            flow.async_step_pair_key() if loaded else flow.async_step_enroll_failed()
+        )
+
+    assert result == {"type": "abort", "reason": "key_not_loaded"}
+    flow._async_load.assert_awaited_once_with(fresh=True)
+
+
+@pytest.mark.parametrize("listed", [True, False])
+async def test_cached_account_without_a_controlled_key_loads_again(
+    listed: bool,
+) -> None:
+    """The loaded entry's account is used, unless it lacks a controlled key.
+
+    As when a key was added but the entry loaded before Rivian listed it, so the
+    menu offers to pair it rather than to set up another.
+    """
+    flow = config_flow.RivianOptionsFlow()
+    flow.hass = MagicMock()
+    cached = MagicMock(data={"id": "user"})
+    cached.get_vehicles.return_value = VEHICLES
+    cached.get_enrolled_phone_data.return_value = (
+        ("phone", {"truck": "identity-truck"}) if listed else None
+    )
+    drivers = MagicMock()
+    drivers.get_device_details.return_value = {"isPaired": False}
+    flow.config_entry = MagicMock(
+        state="loaded",
+        options={"public_key": "public", CONF_VEHICLE_CONTROL: ["truck-device"]},
+        runtime_data=MagicMock(
+            user_coordinator=cached,
+            vehicle_coordinators={"truck": MagicMock(drivers_coordinator=drivers)},
+        ),
+    )
+    registry = MagicMock()
+    # a vehicle's device has its VIN as well
+    registry.async_get.return_value = MagicMock(
+        identifiers={(DOMAIN, "VIN123"), (DOMAIN, "truck")}
+    )
+    fresh = MagicMock(data=None)
+    fresh.async_refresh = AsyncMock()
+    with (
+        patch.object(config_flow.dr, "async_get", return_value=registry),
+        patch.object(
+            config_flow,
+            "get_rivian_api_from_entry",
+            return_value=MagicMock(close=AsyncMock()),
+        ),
+        patch.object(config_flow, "UserCoordinator", return_value=fresh),
+        patch.object(config_flow, "ConfigEntryState", MagicMock(LOADED="loaded")),
+    ):
+        loaded = await flow._async_load()
+
+    if listed:
+        assert loaded
+        assert flow._keys == {"truck": False}
+        fresh.async_refresh.assert_not_called()
+    else:
+        fresh.async_refresh.assert_awaited_once()

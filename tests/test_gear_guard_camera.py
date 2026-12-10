@@ -158,8 +158,20 @@ async def test_relay_passes_answer_and_candidates() -> None:
     socket.__aiter__.return_value = messages
     entity._sessions["session"] = (socket, "")
     send_message = MagicMock()
-    await entity._relay("session", socket, send_message)
-    assert send_message.call_count == 2
+    # Recorded as their fields, as Home Assistant's message types may be mocked
+    with (
+        patch.object(camera, "WebRTCAnswer", lambda sdp: ("answer", sdp)),
+        patch.object(camera, "WebRTCCandidate", lambda init: ("candidate", init)),
+    ):
+        await entity._relay("session", socket, send_message)
+    answer, (kind, candidate) = (c.args[0] for c in send_message.call_args_list)
+    assert answer == ("answer", "v=0")
+    assert kind == "candidate"
+    assert (candidate.candidate, candidate.sdp_mid, candidate.sdp_m_line_index) == (
+        "c",
+        "0",
+        0,
+    )
     assert "session" not in entity._sessions
     socket.close.assert_awaited_once()
 
@@ -235,12 +247,13 @@ async def test_viewer_closed_while_starting() -> None:
     entity.hass.async_create_background_task.assert_not_called()
 
 
-async def test_failed_offer_closes_the_socket() -> None:
+@pytest.mark.parametrize(
+    "error", [camera.ClientError("reset"), TimeoutError()], ids=["reset", "timeout"]
+)
+async def test_failed_offer_closes_the_socket(error: Exception) -> None:
     """A socket that fails before the relay starts is closed, freeing the stream."""
     entity = entity_starting(AsyncMock(return_value={"endpoint": "wss://kinesis"}))
-    socket = MagicMock(
-        send_str=AsyncMock(side_effect=camera.ClientError("reset")), close=AsyncMock()
-    )
+    socket = MagicMock(send_str=AsyncMock(side_effect=error), close=AsyncMock())
     with (
         patch.object(
             camera,

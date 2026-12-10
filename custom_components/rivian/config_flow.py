@@ -95,13 +95,14 @@ _SETTINGS_DEFAULTS = {
 STEP_ADD_KEY = "add_key_"
 STEP_PAIR_KEY = "pair_key_"
 STEP_REMOVE_KEY = "remove_key_"
+STEP_ENABLE_KEY = "enable_key_"
 
 
 class RivianOptionsFlow(PairingFlowMixin, OptionsFlow):
     """Change the settings, or set up or remove the phone key for one vehicle.
 
-    The menu lists each vehicle: steps named STEP_ADD_KEY, STEP_PAIR_KEY or
-    STEP_REMOVE_KEY followed by its ID. Adding or removing a key, which changes
+    The menu lists each vehicle: steps named STEP_ADD_KEY, STEP_PAIR_KEY,
+    STEP_ENABLE_KEY or STEP_REMOVE_KEY followed by its ID. Adding or removing a key, which changes
     the vehicle's keys through the API, is confirmed first, with a way back.
     """
 
@@ -121,6 +122,7 @@ class RivianOptionsFlow(PairingFlowMixin, OptionsFlow):
             (STEP_ADD_KEY, self._async_step_add_key),
             (STEP_PAIR_KEY, self._async_step_pair_key),
             (STEP_REMOVE_KEY, self._async_step_remove_key),
+            (STEP_ENABLE_KEY, self._async_step_enable_key),
         ):
             if name.startswith(f"async_step_{prefix}"):
                 vehicle_id = name.removeprefix(f"async_step_{prefix}")
@@ -141,8 +143,13 @@ class RivianOptionsFlow(PairingFlowMixin, OptionsFlow):
             user = data.user_coordinator
             enrolled = user.get_enrolled_phone_data(public_key) if public_key else None
             identities = enrolled[1] if enrolled else {}
-            if user.data and all(
-                vehicle_id in data.vehicle_coordinators for vehicle_id in identities
+            if (
+                user.data
+                and all(
+                    vehicle_id in data.vehicle_coordinators for vehicle_id in identities
+                )
+                # a key added since, as one Rivian didn't list yet, isn't missing
+                and self._controlled_vehicles(user.get_vehicles()) <= identities.keys()
             ):
                 self._user = user
                 self._vehicles = user.get_vehicles()
@@ -177,6 +184,20 @@ class RivianOptionsFlow(PairingFlowMixin, OptionsFlow):
                     )
         return True
 
+    def _controlled_vehicles(self, vehicles: dict[str, Any]) -> set[str]:
+        """Return the vehicles in the vehicle control option.
+
+        By their ID, leaving out the devices' other identifier, the VIN.
+        """
+        registry = dr.async_get(self.hass)
+        return {
+            identifier[1]
+            for device_id in self.config_entry.options.get(CONF_VEHICLE_CONTROL, [])
+            if (device := registry.async_get(device_id))
+            for identifier in device.identifiers
+            if identifier[0] == DOMAIN and identifier[1] in vehicles
+        }
+
     def _name(self, vehicle_id: str) -> str:
         return self._vehicles[vehicle_id]["name"]
 
@@ -199,6 +220,13 @@ class RivianOptionsFlow(PairingFlowMixin, OptionsFlow):
                 menu[f"{STEP_ADD_KEY}{vehicle_id}"] = f"Set up a phone key for {name}"
             elif not self._keys[vehicle_id]:
                 menu[f"{STEP_PAIR_KEY}{vehicle_id}"] = f"Pair {name}"
+            elif not self.config_entry.options.get(CONF_VEHICLE_CONTROL):
+                # A paired key without vehicle control, which setup needs to give
+                # its controls, as an earlier version left when removing the key
+                # failed. Without this, only removing and pairing it again would
+                menu[f"{STEP_ENABLE_KEY}{vehicle_id}"] = (
+                    f"Turn on vehicle control for {name}"
+                )
         for vehicle_id in self._keys:
             menu[f"{STEP_REMOVE_KEY}{vehicle_id}"] = (
                 f"Remove the phone key from {self._name(vehicle_id)}"
@@ -226,6 +254,14 @@ class RivianOptionsFlow(PairingFlowMixin, OptionsFlow):
                 SETTINGS_SCHEMA, self.config_entry.options
             ),
         )
+
+    async def _async_step_enable_key(
+        self, vehicle_id: str, user_input: dict[str, Any] | None = None
+    ) -> FlowResult:
+        """Give a paired key its vehicle controls back, which reloads the entry."""
+        options = dict(self.config_entry.options)
+        self._set_vehicle_control(options, vehicle_id, True)
+        return self.async_create_entry(data=options)
 
     async def _async_step_add_key(
         self, vehicle_id: str, user_input: dict[str, Any] | None = None
@@ -290,7 +326,15 @@ class RivianOptionsFlow(PairingFlowMixin, OptionsFlow):
         self, user_input: dict[str, Any] | None = None
     ) -> FlowResult:
         """Walk through pairing with the chosen vehicle."""
-        assert self._vehicle_id
+        assert self._user and self._vehicle_id
+        if not get_pair_target(
+            self._user, self.config_entry.options.get("public_key"), self._vehicle_id
+        ):
+            # added, but Rivian doesn't list the new key yet
+            return self.async_abort(
+                reason="key_not_loaded",
+                description_placeholders=self._placeholders(self._vehicle_id),
+            )
         return await self._async_step_pair_key(self._vehicle_id)
 
     async def _async_step_pair_key(
@@ -370,7 +414,7 @@ class RivianOptionsFlow(PairingFlowMixin, OptionsFlow):
         self.hass.config_entries.async_update_entry(entry, options=options)
         # the new key's identity
         if not await self._async_load(fresh=True):
-            return "enroll_failed"
+            return "key_not_loaded"
         return None
 
     def _set_vehicle_control(

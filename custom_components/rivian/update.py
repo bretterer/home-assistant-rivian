@@ -54,6 +54,8 @@ class RivianUpdateEntity(RivianVehicleEntity, UpdateEntity):
 
     _attr_auto_update = True
     _attr_supported_features = Feature.PROGRESS | Feature.RELEASE_NOTES
+    # The versions are always reported; whether one's installing may be assumed
+    _state_fields = ("otaStatus", "otaInstallProgress")
 
     _rivian_software_url: str
 
@@ -124,12 +126,19 @@ class RivianUpdateEntity(RivianVehicleEntity, UpdateEntity):
             return self._get_value("otaInstallProgress")
         return None
 
+    def _ready_to_install(self) -> bool:
+        """Return True if the vehicle reported an update ready to install.
+
+        Not from a status saved before a restart, which is only shown.
+        """
+        return self.coordinator.reported("otaStatus") in READY_FOR_INSTALL
+
     @property
     def supported_features(self) -> Feature:
         """Flag supported features."""
         if (
             self.can_install
-            and self._get_value("otaStatus") in READY_FOR_INSTALL
+            and self._ready_to_install()
             and self._get_value("gearStatus") == "park"
         ):
             return self._attr_supported_features | Feature.INSTALL
@@ -141,7 +150,10 @@ class RivianUpdateEntity(RivianVehicleEntity, UpdateEntity):
         """Install an update."""
         if not self.can_install:
             raise RivianBadRequestError("Vehicle control is not enabled.")
-        if (status := self._get_value("otaStatus")) not in READY_FOR_INSTALL:
+        if not self._ready_to_install():
+            status = self._get_value("otaStatus")
+            if self.coordinator.is_assumed("otaStatus"):
+                status = "not reported yet"
             raise RivianBadRequestError(
                 f"Software update is {status}, please try again later"
             )

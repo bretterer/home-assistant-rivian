@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import time
 from typing import Any, Final
 
+from aiohttp import ClientError
 from rivian.exceptions import RivianApiException
 from rivian.utils import place_url
 import voluptuous as vol
@@ -162,6 +163,7 @@ LOCATION_SCHEMA: Final = vol.Schema(
 # text that isn't empty once trimmed
 _TEXT_SCHEMA = vol.All(cv.string, str.strip, vol.Length(min=1))
 
+
 SEND_LOCATION_SCHEMA: Final = vol.Schema(
     {
         vol.Required(ATTR_DEVICE_ID): cv.string,
@@ -175,6 +177,9 @@ SEND_LOCATION_SCHEMA: Final = vol.Schema(
         vol.Inclusive(ATTR_NAME, "place"): cv.string,
         # search_places gives None for a place without one
         vol.Optional("address"): vol.Any(None, cv.string),
+        # so a search result can be passed whole
+        vol.Remove("drive_distance"): object,
+        vol.Remove("drive_duration"): object,
     }
 )
 
@@ -422,6 +427,12 @@ def async_setup_services(hass: HomeAssistant) -> None:
                     translation_domain=DOMAIN,
                     translation_key="location_and_destination",
                 )
+        if call.data.get("address") and "place_id" not in call.data:
+            # it would be ignored, sending the vehicle elsewhere, such as home
+            raise ServiceValidationError(
+                translation_domain=DOMAIN,
+                translation_key="address_without_place",
+            )
         if (location := call.data.get(ATTR_DESTINATION)) is None:
             latitude, longitude = _coordinates(hass, call.data.get(ATTR_LOCATION))
             if place_id := call.data.get("place_id"):
@@ -447,16 +458,33 @@ def async_setup_services(hass: HomeAssistant) -> None:
             response = await coordinator.api.send_location_to_vehicle(
                 coordinator.vehicle_id, location
             )
-            data = (await response.json()).get("data") or {}
+            if not isinstance(body := await response.json(), dict):
+                raise TypeError("no JSON object")
+            share = (body.get("data") or {}).get("parseAndShareLocationToVehicle") or {}
+            # result is 0 when Rivian accepted the location
+            result = (share.get("publishResponse") or {}).get("result")
+        except (ClientError, ValueError, TypeError, AttributeError) as err:
+            # Such as an error page or empty body instead of JSON, which the client
+            # can fail on reading itself: Rivian may still have sent it
+            raise HomeAssistantError(
+                translation_domain=DOMAIN,
+                translation_key="location_failed",
+                translation_placeholders={"error": type(err).__name__},
+            ) from err
         except RivianApiException as err:
             raise HomeAssistantError(
                 translation_domain=DOMAIN,
                 translation_key="location_failed",
                 translation_placeholders={"error": str(err)},
             ) from err
-        share = data.get("parseAndShareLocationToVehicle") or {}
-        # result is 0 when Rivian accepted the location
-        if (share.get("publishResponse") or {}).get("result") != 0:
+        if result is None:
+            # such as partial data with an error, which doesn't say it was refused
+            raise HomeAssistantError(
+                translation_domain=DOMAIN,
+                translation_key="location_failed",
+                translation_placeholders={"error": "no result"},
+            )
+        if result != 0:
             raise HomeAssistantError(
                 translation_domain=DOMAIN, translation_key="location_rejected"
             )
@@ -478,6 +506,13 @@ def async_setup_services(hass: HomeAssistant) -> None:
                     "results": [],
                 }
             places = await coordinator.api.search_places(call.data["query"], *near)
+        except (ClientError, ValueError, AttributeError) as err:
+            # Such as an error page or empty body, which the client fails on reading
+            raise HomeAssistantError(
+                translation_domain=DOMAIN,
+                translation_key="search_failed",
+                translation_placeholders={"error": type(err).__name__},
+            ) from err
         except RivianApiException as err:
             raise HomeAssistantError(
                 translation_domain=DOMAIN,

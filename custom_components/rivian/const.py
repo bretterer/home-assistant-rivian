@@ -1656,6 +1656,17 @@ OTA_AVAILABLE_VERSION_IDLE: Final[dict[str, Any]] = {
     "otaAvailableVersionYear": 0,
 }
 
+# ota.deployment.state only has an update's progress while one is pending (the
+# app shows none without it); values for no pending update, which also clear
+# the last update's
+OTA_PROGRESS_IDLE: Final[dict[str, Any]] = {
+    "otaDownloadProgress": 0,
+    "otaInstallDuration": 0,
+    "otaInstallProgress": 0,
+    "otaInstallReady": "ota_not_available",
+    "otaStatus": "idle",
+}
+
 # Values for Parallax fields that decode to None (unsent) when in their zero
 # state, as GraphQL reports it
 PARALLAX_NONE_VALUES: Final[dict[str, str]] = {
@@ -1718,7 +1729,7 @@ PARALLAX_IGNORED_RVMS: Final[frozenset[str]] = frozenset(
 # Values for fields an RVM topic leaves out when they don't apply, so stale
 # values are cleared
 PARALLAX_RVM_DEFAULTS: Final[dict[str, dict[str, Any]]] = {
-    "ota.deployment.state": OTA_AVAILABLE_VERSION_IDLE,
+    "ota.deployment.state": OTA_AVAILABLE_VERSION_IDLE | OTA_PROGRESS_IDLE,
     "navigation.navigation_service.trip_info": dict.fromkeys(TRIP_INFO_FIELDS),
     # The schema says the reset time is only sent while the limit is hit (the
     # vehicle also resends an old one, which the sensor ignores)
@@ -1727,9 +1738,51 @@ PARALLAX_RVM_DEFAULTS: Final[dict[str, dict[str, Any]]] = {
     },
 }
 
+# Fields saved across restarts, and shown as assumed until the vehicle reports
+# them again. On subscribe, Parallax resends each topic's last message, which
+# for these topics can be an update of a few closures or locks, so the rest
+# would otherwise be unknown until they change. (An OTA deployment without its
+# progress gets OTA_PROGRESS_IDLE; its fields are only restored if no
+# deployment message is resent at all.)
+RESTORED_FIELDS: Final[frozenset[str]] = frozenset(
+    {
+        # body.closures.states
+        *DOOR_STATE_ENTITIES,
+        *CLOSURE_STATE_ENTITIES,
+        "chargePortState",
+        "windowFrontLeftClosed",
+        "windowFrontRightClosed",
+        "windowRearLeftClosed",
+        "windowRearRightClosed",
+        "windowRearClosed",
+        "closureChargePortDoorNextAction",
+        "closureFrunkNextAction",
+        "closureLiftgateNextAction",
+        "closureSideBinLeftNextAction",
+        "closureSideBinRightNextAction",
+        "closureTailgateNextAction",
+        "windowsNextAction",
+        # body.locks.states
+        *LOCK_STATE_ENTITIES,
+        "closureCenterConsoleLocked",
+        "closureChargePortLocked",
+        "closureGloveBoxLocked",
+        "closureTrunkSecurityLocked",
+        "gearGuardLocked",
+        # ota.deployment.state's progress
+        "otaCurrentStatus",
+        "otaDownloadProgress",
+        "otaInstallDuration",
+        "otaInstallProgress",
+        "otaInstallReady",
+        "otaStatus",
+    }
+)
+
 # Vehicle state fields Parallax doesn't provide, so they're requested from the
 # GraphQL vehicle state subscription. Every other field comes from Parallax,
-# which sends a snapshot of every topic on subscribe.
+# which sends a snapshot of every topic on subscribe (see RESTORED_FIELDS for
+# what it can leave out).
 VEHICLE_STATE_API_FIELDS: Final[set[str]] = {
     "activeDriverName",
     "otaInstallType",

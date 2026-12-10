@@ -139,30 +139,49 @@ async def test_refused_parallax_command_raises() -> None:
 
 
 @pytest.mark.parametrize(
-    "states",
+    ("states", "key"),
     [
-        [{"progress": "complete", "status": "not_supported", "error": None}],
-        [{"progress": "executing", "status": None, "error": {"code": 3}}],
-        [{"progress": "waking_up", "status": None, "error": None}],
-        [],
+        (
+            [{"progress": "complete", "status": "not_supported", "error": None}],
+            "command_failed",
+        ),
+        (
+            [{"progress": "executing", "status": None, "error": {"code": 3}}],
+            "command_failed",
+        ),
+        (
+            [{"progress": "waking_up", "status": None, "error": None}],
+            "command_unconfirmed",
+        ),
+        ([], "command_unconfirmed"),
     ],
+    ids=["not-supported", "error-while-executing", "no-result", "nothing"],
 )
 async def test_parallax_command_not_carried_out_raises(
-    states: list[dict[str, Any]],
+    states: list[dict[str, Any]], key: str
 ) -> None:
     """A command the vehicle fails, or doesn't confirm in time, fails the action."""
     coor = vehicle(["PVS_BD_CMD"], states=states)
-    with pytest.raises(HomeAssistantError):
+    with (
+        patch.object(coordinator, "HomeAssistantError", TranslatedError),
+        pytest.raises(TranslatedError) as err,
+    ):
         await send(coor, "UNLOCK")
+    assert err.value.translation_key == key
     coor.api.send_parallax_command.assert_awaited_once()
     coor.unsubscribe.assert_awaited_once()
 
 
 async def test_parallax_command_sent_unconfirmed_without_a_subscription() -> None:
-    """Without the state subscription, the command is still sent, unconfirmed."""
+    """Without the state subscription, the command is still sent, but unconfirmed."""
     coor = vehicle(["PVS_BD_CMD"], states=[])
     coor.unsubscribe = None
-    await send(coor, "UNLOCK")
+    with (
+        patch.object(coordinator, "HomeAssistantError", TranslatedError),
+        pytest.raises(TranslatedError) as err,
+    ):
+        await send(coor, "UNLOCK")
+    assert err.value.translation_key == "command_unconfirmed"
     coor.api.send_parallax_command.assert_awaited_once()
 
 

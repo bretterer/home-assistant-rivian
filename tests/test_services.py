@@ -506,12 +506,19 @@ async def test_send_location_rejected(
 ) -> None:
     """A location Rivian doesn't accept fails the action."""
     monkeypatch.setattr(services, "HomeAssistantError", _TranslatedError)
-    _sharing(coordinator, None)
+    _sharing(coordinator, {"publishResponse": {"result": 1}})
     send = _handlers(hass)[services.SERVICE_SEND_LOCATION]
 
     with pytest.raises(_TranslatedError) as err:
         await send(_location_call())
     assert err.value.translation_key == "location_rejected"
+
+    # no result at all doesn't say it was refused
+    _sharing(coordinator, None)
+    with pytest.raises(_TranslatedError) as err:
+        await send(_location_call())
+    assert err.value.translation_key == "location_failed"
+    assert err.value.translation_placeholders == {"error": "no result"}
 
 
 async def test_send_location_api_error(
@@ -528,6 +535,42 @@ async def test_send_location_api_error(
         await send(_location_call())
     assert err.value.translation_key == "location_failed"
     assert err.value.translation_placeholders == {"error": "rate limited"}
+
+
+@pytest.mark.parametrize(
+    ("json", "error"),
+    [
+        ({"side_effect": ValueError("not JSON")}, "ValueError"),
+        ({"return_value": None}, "TypeError"),
+        # the client reads the response itself, and fails on a null one
+        (
+            {"side_effect": AttributeError("'NoneType' object has no attribute 'get'")},
+            "AttributeError",
+        ),
+        ({"return_value": {"data": ["unexpected"]}}, "AttributeError"),
+    ],
+    ids=["error-page", "empty-body", "null-in-client", "unexpected-data"],
+)
+async def test_send_location_unreadable_response(
+    monkeypatch: pytest.MonkeyPatch,
+    hass: SimpleNamespace,
+    coordinator: MagicMock,
+    json: dict[str, Any],
+    error: str,
+) -> None:
+    """An unreadable response fails the action, without saying it was refused."""
+    monkeypatch.setattr(services, "HomeAssistantError", _TranslatedError)
+    share = _sharing(coordinator, ACCEPTED)
+    if error == "AttributeError" and "side_effect" in json:
+        share.side_effect = json["side_effect"]  # raised by the client's call
+    else:
+        share.return_value.json = AsyncMock(**json)
+    send = _handlers(hass)[services.SERVICE_SEND_LOCATION]
+
+    with pytest.raises(_TranslatedError) as err:
+        await send(_location_call())
+    assert err.value.translation_key == "location_failed"
+    assert err.value.translation_placeholders == {"error": error}
 
 
 async def test_send_location_defaults_to_home(
@@ -571,6 +614,53 @@ def test_send_location_schema_rejects(hass: SimpleNamespace) -> None:
         schema({"device_id": "d", "destination": "   "})
 
 
+def test_send_location_schema_takes_a_whole_search_result(
+    hass: SimpleNamespace,
+) -> None:
+    """search_places' drive distance and duration are dropped rather than refused."""
+    schema = _register(hass)[1][services.SERVICE_SEND_LOCATION]
+    call = {
+        "device_id": "d",
+        "place_id": "p",
+        "name": "REI",
+        "address": "1 Main St",
+        "drive_distance": 1200,
+        "drive_duration": 300,
+    }
+    assert schema(call) == {
+        "device_id": "d",
+        "place_id": "p",
+        "name": "REI",
+        "address": "1 Main St",
+    }
+
+
+async def test_send_location_address_needs_its_place(
+    monkeypatch: pytest.MonkeyPatch, hass: SimpleNamespace, coordinator: MagicMock
+) -> None:
+    """An address alone would be ignored, sending the vehicle home instead."""
+    monkeypatch.setattr(services, "ServiceValidationError", _TranslatedError)
+    share = _sharing(coordinator, ACCEPTED)
+    send = _handlers(hass)[services.SERVICE_SEND_LOCATION]
+
+    for call in (
+        _location_call(address="1 Main St"),
+        # nor is it the destination's
+        SimpleNamespace(
+            context=SimpleNamespace(user_id=None),
+            data={
+                services.ATTR_DEVICE_ID: DEVICE_ID,
+                services.ATTR_DESTINATION: "REI",
+                "address": "1 Main St",
+            },
+        ),
+    ):
+        with pytest.raises(_TranslatedError) as err:
+            await send(call)
+        assert err.value.translation_key == "address_without_place"
+    share.assert_not_awaited()
+
+
 def test_send_location_schema_takes_a_place_without_an_address(
     hass: SimpleNamespace,
 ) -> None:
@@ -591,6 +681,11 @@ def test_send_location_schema_leaves_both_to_the_action(hass: SimpleNamespace) -
     # a destination passes along with the device ID (the location validators are
     # stubbed in these tests)
     assert schema({"device_id": "d", "destination": "x"})["destination"] == "x"
+    # coordinates alone, and with a destination, which the action refuses
+    location = {"latitude": 1.0, "longitude": 2.0}
+    assert schema({"device_id": "d", "location": location})["location"] == location
+    both = schema({"device_id": "d", "location": location, "destination": "x"})
+    assert both["location"] == location and both["destination"] == "x"
 
 
 async def test_send_location_refuses_location_and_destination(
@@ -944,6 +1039,15 @@ async def test_search_places_fails(
         await search(_search_call())
     assert err.value.translation_key == "search_failed"
     assert err.value.translation_placeholders == {"error": "bad"}
+
+    # the client failing on a null response itself
+    places.api.search_places.side_effect = AttributeError(
+        "'NoneType' object has no attribute 'get'"
+    )
+    with pytest.raises(_TranslatedError) as err:
+        await search(_search_call())
+    assert err.value.translation_key == "search_failed"
+    assert err.value.translation_placeholders == {"error": "AttributeError"}
 
 
 async def test_search_places_checks_permission(

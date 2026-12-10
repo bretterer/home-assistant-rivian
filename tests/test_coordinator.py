@@ -33,6 +33,8 @@ def _schedule_coordinator() -> VehicleCoordinator:
     coordinator._expect_empty_schedules = False
     coordinator._empty_list_hold = None
     coordinator._departure_failure_logged = False
+    coordinator._departure_retry = None
+    coordinator._departure_retry_delay = coordinator_module.DEPARTURE_RETRY_MIN
     coordinator._departure_subscription = 0
     return coordinator
 
@@ -80,6 +82,79 @@ async def test_unreadable_response_is_an_unknown_outcome(
             "createDepartureSchedule", request()
         )
     assert err.value.translation_key == "schedule_unconfirmed"
+
+    # an empty body, or the client failing on a null one itself
+    response.json = AsyncMock(return_value=None)
+
+    async def null_in_client() -> MagicMock:
+        raise AttributeError("'NoneType' object has no attribute 'get'")
+
+    for empty in (request(), null_in_client()):
+        with pytest.raises(_TranslatedError) as err:
+            await coordinator._departure_schedule_mutation(
+                "createDepartureSchedule", empty
+            )
+        assert err.value.translation_key == "schedule_unconfirmed"
+
+
+@pytest.mark.parametrize("success", [True, False])
+async def test_empty_list_expected_once_the_last_delete_is_accepted(
+    monkeypatch: pytest.MonkeyPatch, success: bool
+) -> None:
+    """While the delete is pending, an empty list may be one that comes and goes."""
+    monkeypatch.setattr(coordinator_module, "HomeAssistantError", _TranslatedError)
+    coordinator = _schedule_coordinator()
+    coordinator._departure_lock = asyncio.Lock()
+    coordinator._departure_schedules = [{"id": "S1"}]
+    coordinator._departure_refreshed = asyncio.Event()
+    coordinator._ensure_fresh_departure_schedules = AsyncMock()
+    expected: list[bool] = []
+
+    held = MagicMock()
+
+    async def request() -> MagicMock:
+        expected.append(coordinator._expect_empty_schedules)
+        coordinator._empty_list_hold = held  # an empty list came meanwhile
+        return MagicMock(
+            json=AsyncMock(
+                return_value={"data": {"deleteDepartureSchedule": {"success": success}}}
+            )
+        )
+
+    async def refresh(**_kwargs: Any) -> None:
+        expected.append(coordinator._expect_empty_schedules)
+        coordinator._departure_refreshed.set()
+
+    coordinator.api = MagicMock()
+    coordinator.api.delete_departure_schedule = lambda *_args: request()
+    coordinator._subscribe_departure_schedules = refresh
+
+    if success:
+        await coordinator.delete_departure_schedule("S1")
+    else:
+        with pytest.raises(_TranslatedError):
+            await coordinator.delete_departure_schedule("S1")
+    # held while pending; expected for the refresh only once Rivian accepted it
+    assert expected == ([False, True] if success else [False])
+    assert not coordinator._expect_empty_schedules
+    # nor is the empty list that came meanwhile used once its hold is up
+    held.assert_called_once_with()
+    assert coordinator._empty_list_hold is None
+
+
+@pytest.mark.parametrize("schedules", [[{"id": "S1"}], []], ids=["changed", "gone"])
+async def test_update_skipped_unless_still_wanted(schedules: list[Any]) -> None:
+    """A schedule that no longer passes only_if, or is gone, isn't sent."""
+    coordinator = _schedule_coordinator()
+    coordinator._departure_lock = asyncio.Lock()
+    coordinator._departure_schedules = schedules
+    coordinator._ensure_fresh_departure_schedules = AsyncMock()
+    coordinator._departure_schedule_mutation = AsyncMock()
+
+    assert not await coordinator.update_departure_schedule(
+        "S1", {"isEnabled": True}, only_if=lambda _schedule: False
+    )
+    coordinator._departure_schedule_mutation.assert_not_called()
 
 
 @pytest.mark.parametrize("action", ["update", "delete"])
@@ -325,8 +400,11 @@ def _failing_subscription(subscription: int) -> tuple[VehicleCoordinator, AsyncM
     coordinator._departure_subscribe_lock = asyncio.Lock()
     coordinator._departure_subscription = subscription
     coordinator._departure_failure_logged = False
+    coordinator._departure_retry = None
+    coordinator._departure_retry_delay = coordinator_module.DEPARTURE_RETRY_MIN
     coordinator._empty_list_hold = None
     coordinator._departure_stale = False
+    coordinator._shutting_down = False
     unsubscribe = AsyncMock()
     coordinator._unsub_departure_handler = unsubscribe
     coordinator.hass = MagicMock()
@@ -339,8 +417,16 @@ def _failing_subscription(subscription: int) -> tuple[VehicleCoordinator, AsyncM
     return coordinator, unsubscribe
 
 
-async def test_failed_departure_subscription_is_retried() -> None:
-    """A subscription Rivian ended is dropped, so the next refresh subscribes again."""
+async def test_failed_departure_subscription_is_retried(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A subscription Rivian ended is dropped and subscribed to again later.
+
+    On a timer of its own, as the vehicle's pushed updates keep putting off the
+    refresh while it's awake. Backing off, until schedules arrive again.
+    """
+    call_later = MagicMock()
+    monkeypatch.setattr(coordinator_module, "async_call_later", call_later)
     coordinator, unsubscribe = _failing_subscription(1)
 
     coordinator._departure_subscription_failed(1, {"payload": [{"message": "nope"}]})
@@ -348,6 +434,26 @@ async def test_failed_departure_subscription_is_retried() -> None:
 
     unsubscribe.assert_awaited_once()
     assert coordinator._unsub_departure_handler is None
+    assert call_later.call_args.args[1] == coordinator_module.DEPARTURE_RETRY_MIN
+    assert coordinator._departure_retry is call_later.return_value
+
+    # still failing: retried again, later
+    coordinator._subscribe_departure_schedules = AsyncMock(
+        side_effect=coordinator._schedule_departure_retry
+    )
+    await call_later.call_args.args[2](None)
+    assert call_later.call_count == 2
+    assert call_later.call_args.args[1] == 2 * coordinator_module.DEPARTURE_RETRY_MIN
+
+    # the feed works again: no more retries, and the next failure starts over
+    coordinator._departure_schedules = None
+    coordinator._expect_empty_schedules = False
+    coordinator._apply_departure_schedules = MagicMock()
+    coordinator._cancel_empty_list_hold = MagicMock()
+    _received(coordinator, [{"id": "S1"}])
+    call_later.return_value.assert_called_once()  # cancelled
+    assert coordinator._departure_retry is None
+    assert coordinator._departure_retry_delay == coordinator_module.DEPARTURE_RETRY_MIN
 
 
 async def test_earlier_subscription_error_keeps_the_new_one() -> None:
@@ -398,8 +504,10 @@ def test_hold_from_a_replaced_subscription_is_ignored(
         ),
         ({"data": {"createDepartureSchedule": None}}, "schedule_unconfirmed"),
         ({"data": None}, "schedule_unconfirmed"),
+        ({"data": ["unexpected"]}, "schedule_unconfirmed"),
+        ({"data": {"createDepartureSchedule": ["unexpected"]}}, "schedule_unconfirmed"),
     ],
-    ids=["failed", "no-result", "no-data"],
+    ids=["failed", "no-result", "no-data", "unexpected-data", "unexpected-result"],
 )
 async def test_only_an_explicit_failure_is_rejected(
     monkeypatch: pytest.MonkeyPatch, result: dict[str, Any], key: str
@@ -484,6 +592,24 @@ async def test_ending_the_feed_retires_its_state(
 
     timers.calls[0][2].assert_called_once()  # cancelled
     assert coordinator._departure_schedules == [{"id": "a"}]
+    assert coordinator._departure_stale
+
+
+async def test_ending_the_feed_marks_a_confirmed_list_stale(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With no more updates, the next read-modify-write gets a fresh list."""
+    coordinator, _ = _held_coordinator(monkeypatch)
+    coordinator._departure_subscribe_lock = asyncio.Lock()
+    coordinator._unsub_departure_handler = AsyncMock()
+    for name in ("_unsub_parallax", "_unsub_handler", "_unsub_location"):
+        setattr(coordinator, name, None)
+    coordinator.api = MagicMock(_ws_monitor=None)
+
+    _received(coordinator, [{"id": "b"}])
+    assert not coordinator._departure_stale
+
+    await coordinator._unsubscribe()
     assert coordinator._departure_stale
 
 
@@ -642,7 +768,8 @@ async def test_r2_departure_actions_say_its_unsupported(
 
     assert err.value.translation_key == "departure_schedules_unsupported"
     assert err.value.translation_placeholders == {"model": "R2"}
-    coordinator.api.create_departure_schedule.assert_not_called()
+    # no create, update or delete reached Rivian
+    assert not coordinator.api.mock_calls
 
 
 def test_fast_key_polling_backs_off_on_errors() -> None:

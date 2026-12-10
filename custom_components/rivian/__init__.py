@@ -13,8 +13,12 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import ConfigEntryNotReady
-from homeassistant.helpers import config_validation as cv
-from homeassistant.helpers.device_registry import DeviceEntry
+from homeassistant.helpers import config_validation as cv, device_registry as dr
+from homeassistant.helpers.device_registry import (
+    CONNECTION_NETWORK_MAC,
+    DeviceEntry,
+    format_mac,
+)
 from homeassistant.helpers.event import async_call_later
 from homeassistant.helpers.issue_registry import IssueSeverity, async_create_issue
 from homeassistant.helpers.typing import ConfigType
@@ -58,6 +62,7 @@ from .pairing import (
     async_update_pair_issue,
     bond_poll_remaining,
 )
+from .saved_state import SavedVehicleState, async_remove_saved_state
 from .select import SELECTS
 from .services import async_setup_services
 from .switch import SWITCHES
@@ -136,6 +141,14 @@ async def async_setup_entry(hass: HomeAssistant, entry: RivianConfigEntry) -> bo
             if vehicle_id in enrolled[1]:
                 vehicles[vehicle_id]["phone_identity_id"] = enrolled[1][vehicle_id]
 
+    saved_state = SavedVehicleState(hass, entry.entry_id)
+    await saved_state.async_load()
+    # vehicles no longer on the account
+    saved_state.async_keep_only(vehicles)
+    # Saved now, rather than after the delay, when unloading or if setup fails
+    # from here, so a pending save can't recreate the file once it's removed
+    entry.async_on_unload(saved_state.async_save)
+
     vehicle_coordinators: dict[str, VehicleCoordinator] = {}
     for vehicle_id in vehicles:
         coor = VehicleCoordinator(
@@ -145,12 +158,19 @@ async def async_setup_entry(hass: HomeAssistant, entry: RivianConfigEntry) -> bo
             vehicle_id=vehicle_id,
             model=vehicles[vehicle_id]["model"],
             supported_features=vehicles[vehicle_id].get("supported_features"),
+            saved_state=saved_state,
         )
         # Without data when subscribing failed, until a retry succeeds
         await coor.async_config_entry_first_refresh()
         await coor.charging_coordinator.async_config_entry_first_refresh()
         await coor.drivers_coordinator.async_config_entry_first_refresh()
         vehicle_coordinators[vehicle_id] = coor
+        # the Wi-Fi MAC comes with Parallax, often after the entities are set up
+        entry.async_on_unload(
+            coor.async_add_listener(
+                partial(_async_link_mac, hass, entry, coor, vehicles[vehicle_id]["vin"])
+            )
+        )
 
     wallbox_coordinator = WallboxCoordinator(
         hass=hass, config_entry=entry, client=client
@@ -205,6 +225,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: RivianConfigEntry) -> bo
         user_coordinator=coordinator,
         vehicle_coordinators=vehicle_coordinators,
         wallbox_coordinator=wallbox_coordinator,
+        saved_state=saved_state,
     )
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
@@ -218,6 +239,27 @@ async def async_setup_entry(hass: HomeAssistant, entry: RivianConfigEntry) -> bo
     entry.async_on_unload(entry.add_update_listener(update_listener))
 
     return True
+
+
+@callback
+def _async_link_mac(
+    hass: HomeAssistant,
+    entry: RivianConfigEntry,
+    coordinator: VehicleCoordinator,
+    vin: str,
+) -> None:
+    """Link the vehicle's device by its Wi-Fi MAC once it's known.
+
+    The entities add it when it's known at setup; this adds one that came later.
+    """
+    if not (mac := coordinator.get("wifiMacAddress")):
+        return
+    connection = (CONNECTION_NETWORK_MAC, format_mac(mac))
+    registry = dr.async_get(hass)
+    if (
+        device := registry.async_get_device_by_identifier((DOMAIN, vin), entry.entry_id)
+    ) and connection not in device.connections:
+        registry.async_update_device(device.id, merge_connections={connection})
 
 
 @callback
@@ -245,6 +287,18 @@ def _async_stop_unconfirmed_polling(
 
     The repair issue goes back to asking to pair, as the bond may not have taken.
     """
+    if remaining := bond_poll_remaining(hass, drivers.vehicle_id):
+        # Paired again since, so keep checking often until that bond's time is up
+        entry.async_on_unload(
+            async_call_later(
+                hass,
+                remaining,
+                partial(
+                    _async_stop_unconfirmed_polling, hass, entry, drivers, vehicle_name
+                ),
+            )
+        )
+        return
     _LOGGER.debug("Rivian still doesn't show the key as paired, checking less often")
     async_forget_bond(hass, drivers.vehicle_id)
     drivers.async_set_poll_interval(None)
@@ -313,6 +367,25 @@ async def async_unload_entry(hass: HomeAssistant, entry: RivianConfigEntry) -> b
 async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
     """Handle removal of an entry.
 
+    Cleans up at Rivian first, then deletes the saved vehicle state, so the
+    local file never stands in the way of the vehicle-side cleanup.
+    """
+    try:
+        await _async_remove_from_rivian(hass, entry)
+    finally:
+        try:
+            await async_remove_saved_state(hass, entry.entry_id)
+        except OSError as err:
+            _LOGGER.warning(
+                "Unable to delete entry %s's saved vehicle state: %s",
+                entry.entry_id,
+                err,
+            )
+
+
+async def _async_remove_from_rivian(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """Undo what the entry set up at Rivian.
+
     Deletes HA's temporary precondition schedules, which nothing would delete once
     the integration is gone, so they'd precondition again every week, then
     disenrolls the phone.
@@ -327,8 +400,13 @@ async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
         if not coordinator.last_update_success:
             _LOGGER.warning(
                 "Unable to fetch user data to clean up; delete any departure "
-                "schedules named %s in the Rivian app",
+                "schedules named %s in the Rivian app%s",
                 PRECONDITION_SCHEDULE_NAME,
+                # its phone key isn't removed either
+                ", and remove Home Assistant's phone key in the vehicle or the "
+                "Rivian app"
+                if entry.options.get("public_key")
+                else "",
             )
             return
 
@@ -494,8 +572,14 @@ async def async_remove_config_entry_device(
     vehicles = data.user_coordinator.get_vehicles().keys()
     wallboxes = {x["wallboxId"] for x in data.wallbox_coordinator.data}
 
-    return not any(
-        identifier
+    ids = {
+        identifier[1]
         for identifier in device_entry.identifiers
-        if identifier[0] == DOMAIN and identifier[1] in vehicles | wallboxes
-    )
+        if identifier[0] == DOMAIN
+    }
+    if ids & (vehicles | wallboxes):
+        return False
+    if data.saved_state:
+        # a vehicle no longer on the account
+        data.saved_state.async_forget(ids)
+    return True

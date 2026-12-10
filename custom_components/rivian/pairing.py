@@ -494,9 +494,12 @@ async def async_confirm_paired(
     return PairingResult.UNCONFIRMED
 
 
-def pair_issue_id(vehicle_id: str) -> str:
-    """Return the ID of the repair issue to pair with a vehicle."""
-    return f"{ISSUE_PAIR_VEHICLE}_{vehicle_id}"
+def pair_issue_id(entry: ConfigEntry, vehicle_id: str) -> str:
+    """Return the ID of the repair issue to pair an entry's key with a vehicle.
+
+    Per entry, as another account's entry can have the same vehicle.
+    """
+    return f"{ISSUE_PAIR_VEHICLE}_{entry.entry_id}_{vehicle_id}"
 
 
 def async_update_pair_issue(
@@ -512,7 +515,7 @@ def async_update_pair_issue(
     With `unconfirmed`, the vehicle has bonded with the key and Rivian has yet
     to confirm it, so the issue says to wait instead.
     """
-    issue_id = pair_issue_id(vehicle_id)
+    issue_id = pair_issue_id(entry, vehicle_id)
     if not needed:
         ir.async_delete_issue(hass, DOMAIN, issue_id)
         return
@@ -520,6 +523,8 @@ def async_update_pair_issue(
         hass,
         DOMAIN,
         issue_id,
+        # Removed with the entry, even when removing it can't reach Rivian
+        config_entry_id=entry.entry_id,
         data={
             "entry_id": entry.entry_id,
             "vehicle_id": vehicle_id,

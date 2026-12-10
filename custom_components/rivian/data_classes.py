@@ -63,6 +63,8 @@ class RivianCoverEntityDescription(CoverEntityDescription):
     is_closing: Callable[[VehicleCoordinator], bool] | None = None
     # Whether closing is currently possible, e.g. not with a cable plugged in
     can_close: Callable[[VehicleCoordinator], bool] | None = None
+    # The fields the state comes from, for assumed_state
+    state_fields: tuple[str, ...] = ()
 
 
 @dataclass(kw_only=True)
@@ -72,6 +74,8 @@ class RivianLockEntityDescription(LockEntityDescription):
     is_locked: Callable[[VehicleCoordinator], bool]
     lock: Callable[[VehicleCoordinator], Awaitable[None]]
     unlock: Callable[[VehicleCoordinator], Awaitable[None]]
+    # The fields the state comes from, for assumed_state
+    state_fields: tuple[str, ...] = ()
 
 
 @dataclass(kw_only=True)

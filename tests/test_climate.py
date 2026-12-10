@@ -14,6 +14,13 @@ def entity(values: dict[str, object]) -> climate.RivianClimateEntity:
     """A climate entity reading the given vehicle values."""
     climate_entity = object.__new__(climate.RivianClimateEntity)
     climate_entity._get_value = MagicMock(side_effect=values.get)  # type: ignore[method-assign]
+    climate_entity.entity_id = "climate.cabin"
+    climate_entity.hass = MagicMock()
+    # background tasks run when the test awaits them
+    climate_entity.tasks = []  # type: ignore[attr-defined]
+    climate_entity.hass.async_create_background_task.side_effect = lambda coro, name: (
+        climate_entity.tasks.append(coro)
+    )
     return climate_entity
 
 
@@ -58,6 +65,7 @@ def commanded(values: dict[str, object]) -> climate.RivianClimateEntity:
         send_parallax_command=AsyncMock(),
         send_vehicle_command=AsyncMock(),
         stop_climate_hold=AsyncMock(),
+        climate_hold_requested=False,
     )
     return cabin
 
@@ -90,7 +98,9 @@ async def test_off_ends_climate_hold() -> None:
     cabin = commanded({"climateHoldStatus": "on"})
     await cabin.async_set_hvac_mode(climate.HVACMode.OFF)
     cabin.coordinator.stop_climate_hold.assert_awaited_once()
-    cabin.coordinator.send_vehicle_command.assert_awaited_once()
+    cabin.coordinator.send_vehicle_command.assert_awaited_once_with(
+        command=climate.VehicleCommand.VEHICLE_CABIN_PRECONDITION_DISABLE
+    )
 
 
 async def test_off_without_a_hold_cancels_a_waiting_one() -> None:
@@ -99,6 +109,36 @@ async def test_off_without_a_hold_cancels_a_waiting_one() -> None:
     await cabin.async_set_hvac_mode(climate.HVACMode.OFF)
     cabin.coordinator.cancel_climate_hold_resend.assert_called_once()
     cabin.coordinator.stop_climate_hold.assert_not_awaited()
+
+
+async def test_off_stops_a_hold_still_starting() -> None:
+    """A hold started but not yet showing as on is stopped, not left to come on.
+
+    In the background, so preconditioning is turned off without waiting for it.
+    """
+    cabin = commanded({"climateHoldStatus": "off"})
+    cabin.coordinator.climate_hold_requested = True
+    await cabin.async_set_hvac_mode(climate.HVACMode.OFF)
+    cabin.coordinator.send_vehicle_command.assert_awaited_once()
+    (stop,) = cabin.tasks
+    await stop
+    cabin.coordinator.stop_climate_hold.assert_awaited_once()
+
+
+@pytest.mark.parametrize(
+    "error",
+    [climate.HomeAssistantError(), climate.RivianApiException("timed out")],
+    ids=["command", "client"],
+)
+async def test_failed_stop_of_a_starting_hold_is_logged(error: Exception) -> None:
+    """A failed stop of a starting hold is logged, not raised from its task."""
+    cabin = commanded({"climateHoldStatus": "off"})
+    cabin.coordinator.climate_hold_requested = True
+    cabin.coordinator.stop_climate_hold.side_effect = error
+    await cabin.async_set_hvac_mode(climate.HVACMode.OFF)
+    with patch.object(climate, "_LOGGER") as logger:
+        await cabin.tasks[0]
+    logger.warning.assert_called_once()
 
 
 def test_preset_order() -> None:
@@ -201,8 +241,16 @@ async def test_other_presets_end_climate_hold() -> None:
     # A hold keeps the cabin conditioned without reporting preconditioning
     hold = {"climateHoldStatus": "on", "cabinPreconditioningType": "none"}
     cabin = commanded(hold)
+    values = cabin._get_value.side_effect.__self__
+
+    async def stop() -> None:
+        # it reads as off by the time the stop is confirmed
+        values["climateHoldStatus"] = "off"
+
+    cabin.coordinator.stop_climate_hold.side_effect = stop
     await cabin.async_set_preset_mode("HI")
     cabin.coordinator.stop_climate_hold.assert_awaited_once()
+    # turned on once, not again for the temperature
     command = climate.VehicleCommand
     assert cabin.coordinator.send_vehicle_command.await_args_list == [
         call(command=command.VEHICLE_CABIN_PRECONDITION_ENABLE),

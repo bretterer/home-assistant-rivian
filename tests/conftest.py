@@ -111,6 +111,7 @@ def _setup_mock_environment() -> None:
             vol_mod.In = identity  # type: ignore[attr-defined]
             vol_mod.All = identity  # type: ignore[attr-defined]
             vol_mod.Any = identity  # type: ignore[attr-defined]
+            vol_mod.Invalid = type("Invalid", (Exception,), {})  # type: ignore[attr-defined]
             sys.modules["voluptuous"] = vol_mod
 
     if "homeassistant" not in sys.modules:
@@ -532,6 +533,9 @@ def _setup_mock_environment() -> None:
         cv_mod.ensure_list = lambda x: x if isinstance(x, list) else [x]  # type: ignore[attr-defined]
         cv_mod.positive_int = int  # type: ignore[attr-defined]
         cv_mod.url = str  # type: ignore[attr-defined]
+        # floats, without Home Assistant's range checks
+        cv_mod.latitude = float  # type: ignore[attr-defined]
+        cv_mod.longitude = float  # type: ignore[attr-defined]
 
         def cv_time(value: Any) -> time:
             """Like Home Assistant's cv.time and dt_util.parse_time."""
@@ -693,6 +697,13 @@ def _setup_mock_environment() -> None:
                 self.async_load = AsyncMock(side_effect=self._mock_async_load)
                 self.async_save = AsyncMock(side_effect=self._mock_async_save)
                 self.async_remove = AsyncMock(side_effect=self._mock_async_remove)
+                self.async_delay_save = MagicMock(
+                    side_effect=self._mock_async_delay_save
+                )
+
+            def _mock_async_delay_save(self, data_func: Any, delay: float = 0) -> None:
+                # saved at once, so tests needn't wait
+                self._data = data_func()
 
             async def _mock_async_load(self) -> Any:
                 return self._data
@@ -844,6 +855,16 @@ def _setup_mock_environment() -> None:
             CLOSE = 2
 
         comp_mod.cover.CoverEntityFeature = CoverEntityFeature  # type: ignore[attr-defined]
+
+        # update: the feature flags RivianUpdateEntity combines at import
+        class UpdateEntityFeature(IntFlag):
+            """Mock UpdateEntityFeature."""
+
+            INSTALL = 1
+            PROGRESS = 4
+            RELEASE_NOTES = 16
+
+        comp_mod.update.UpdateEntityFeature = UpdateEntityFeature  # type: ignore[attr-defined]
 
         class ClimateEntityFeature(IntFlag):
             TARGET_TEMPERATURE = 1
