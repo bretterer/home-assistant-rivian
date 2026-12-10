@@ -665,6 +665,9 @@ MAX_DCFC_HISTORY_SESSIONS: Final[int] = 50
 # if it added at least this much charge and lasted at least this long; a blip
 # (a plug-in that barely charged) is dropped.
 AC_SESSION_MIN_SOC_GAIN_PCT: Final[float] = 1.0
+# An AC session averaging below this is Level 1 (120 V, at most ~1.9 kW);
+# at or above it, Level 2.
+AC_L1_MAX_KW: Final[float] = 2.0
 AC_SESSION_MIN_DURATION_S: Final[float] = 300.0
 # An AC session keeps no power curve, only a few coarse SoC points.
 AC_SESSION_MAX_SOC_POINTS: Final[int] = 20
@@ -739,6 +742,7 @@ class ChargingSessionRecord:
     kind: str | None = None
     lat: float | None = None
     lon: float | None = None
+    place_id: int | None = None
     source: str = "live"
     # Station details: from the Rivian app's session list or an OpenStreetMap
     # lookup (all None until known). ``is_home`` is None when unknown.
@@ -776,6 +780,7 @@ class ChargingSessionRecord:
             "kind": self.kind,
             "lat": self.lat,
             "lon": self.lon,
+            "place_id": self.place_id,
             "source": self.source,
             "vendor": self.vendor,
             "network": self.network,
@@ -806,6 +811,9 @@ class ChargingSessionRecord:
             kind=data.get("kind"),
             lat=float(data["lat"]) if data.get("lat") is not None else None,
             lon=float(data["lon"]) if data.get("lon") is not None else None,
+            place_id=(
+                int(data["place_id"]) if data.get("place_id") is not None else None
+            ),
             source=str(data.get("source") or "live"),
             vendor=data.get("vendor"),
             network=data.get("network"),
