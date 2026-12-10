@@ -17,11 +17,11 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import EntityCategory
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.entity import EntityDescription
-from homeassistant.helpers.entity_platform import AddEntitiesCallback
+from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
-from .const import ATTR_COORDINATOR, ATTR_VEHICLE, DOMAIN
-from .coordinator import VehicleCoordinator
+from .coordinator import RivianConfigEntry, VehicleCoordinator
 from .entity import RivianVehicleEntity
+from .helpers import has_vehicle_control
 
 INSTALLING_STATUS = ("install_countdown", "awaiting_install", "installing")
 READY_FOR_INSTALL = ("ready_to_install", "scheduled_to_install")
@@ -34,12 +34,13 @@ UPDATE_DESCRIPTION = UpdateEntityDescription(
 
 
 async def async_setup_entry(
-    hass: HomeAssistant, entry: ConfigEntry, async_add_entities: AddEntitiesCallback
+    hass: HomeAssistant,
+    entry: RivianConfigEntry,
+    async_add_entities: AddConfigEntryEntitiesCallback,
 ) -> None:
     """Set up the update entities."""
-    data: dict[str, Any] = hass.data[DOMAIN][entry.entry_id]
-    vehicles: dict[str, Any] = data[ATTR_VEHICLE]
-    coordinators: dict[str, VehicleCoordinator] = data[ATTR_COORDINATOR][ATTR_VEHICLE]
+    vehicles = entry.runtime_data.vehicles
+    coordinators = entry.runtime_data.vehicle_coordinators
 
     entities = [
         RivianUpdateEntity(coordinators[vehicle_id], entry, UPDATE_DESCRIPTION, vehicle)
@@ -53,6 +54,8 @@ class RivianUpdateEntity(RivianVehicleEntity, UpdateEntity):
 
     _attr_auto_update = True
     _attr_supported_features = Feature.PROGRESS | Feature.RELEASE_NOTES
+    # The versions are always reported; whether one's installing may be assumed
+    _state_fields = ("otaStatus", "otaInstallProgress")
 
     _rivian_software_url: str
 
@@ -65,7 +68,7 @@ class RivianUpdateEntity(RivianVehicleEntity, UpdateEntity):
     ) -> None:
         """Construct a Rivian vehicle update entity."""
         super().__init__(coordinator, config_entry, description, vehicle)
-        self.can_install = vehicle.get("phone_identity_id") is not None
+        self.can_install = has_vehicle_control(vehicle)
         # A setting while it can install updates, otherwise read-only information
         self._attr_entity_category = (
             EntityCategory.CONFIG if self.can_install else EntityCategory.DIAGNOSTIC
@@ -123,12 +126,19 @@ class RivianUpdateEntity(RivianVehicleEntity, UpdateEntity):
             return self._get_value("otaInstallProgress")
         return None
 
+    def _ready_to_install(self) -> bool:
+        """Return True if the vehicle reported an update ready to install.
+
+        Not from a status saved before a restart, which is only shown.
+        """
+        return self.coordinator.reported("otaStatus") in READY_FOR_INSTALL
+
     @property
     def supported_features(self) -> Feature:
         """Flag supported features."""
         if (
             self.can_install
-            and self._get_value("otaStatus") in READY_FOR_INSTALL
+            and self._ready_to_install()
             and self._get_value("gearStatus") == "park"
         ):
             return self._attr_supported_features | Feature.INSTALL
@@ -140,7 +150,10 @@ class RivianUpdateEntity(RivianVehicleEntity, UpdateEntity):
         """Install an update."""
         if not self.can_install:
             raise RivianBadRequestError("Vehicle control is not enabled.")
-        if (status := self._get_value("otaStatus")) not in READY_FOR_INSTALL:
+        if not self._ready_to_install():
+            status = self._get_value("otaStatus")
+            if self.coordinator.is_assumed("otaStatus"):
+                status = "not reported yet"
             raise RivianBadRequestError(
                 f"Software update is {status}, please try again later"
             )

@@ -10,16 +10,16 @@ from homeassistant.components.zone import in_zone
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_ZONE
 from homeassistant.core import callback
+from homeassistant.helpers.device_registry import CONNECTION_NETWORK_MAC, format_mac
 from homeassistant.helpers.entity import DeviceInfo, EntityDescription
 from homeassistant.helpers.event import async_call_later, async_track_time_interval
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from homeassistant.util import dt as dt_util
 
-from .const import ATTR_COORDINATOR, ATTR_USER, DOMAIN
+from .const import DOMAIN
 from .coordinator import (
     ChargingCoordinator,
     RivianDataUpdateCoordinator,
-    UserCoordinator,
     VehicleCoordinator,
     WallboxCoordinator,
 )
@@ -55,6 +55,14 @@ class RivianVehicleEntity(RivianEntity[VehicleCoordinator]):
 
         name = vehicle["name"]
         model = vehicle["model"]
+        # Links the device to others with the vehicle's Wi-Fi MAC address. Left
+        # out without one, rather than passing a sentinel, as UNDEFINED is
+        # deprecated in newer Home Assistant versions
+        connections = (
+            {"connections": {(CONNECTION_NETWORK_MAC, format_mac(mac))}}
+            if (mac := self._get_value("wifiMacAddress"))
+            else {}
+        )
         self._attr_device_info = DeviceInfo(
             identifiers={(DOMAIN, vin), (DOMAIN, vehicle["id"])},
             name=name if name else model,
@@ -62,6 +70,7 @@ class RivianVehicleEntity(RivianEntity[VehicleCoordinator]):
             model=model,
             serial_number=vin,
             sw_version=self._get_value("otaCurrentVersion"),
+            **connections,
         )
 
     @property
@@ -71,6 +80,23 @@ class RivianVehicleEntity(RivianEntity[VehicleCoordinator]):
         if field and self._get_value(field) is None:
             return False
         return self._available
+
+    # The fields the state comes from, for assumed_state, if the description
+    # names them in neither `field` nor `state_fields`
+    _state_fields: tuple[str, ...] = ()
+
+    @property
+    def assumed_state(self) -> bool:
+        """Return True while the state comes from a value saved before a restart."""
+        description = self.entity_description
+        fields = (
+            getattr(description, "field", None)
+            or getattr(description, "state_fields", None)
+            or self._state_fields
+        )
+        if isinstance(fields, str):
+            fields = (fields,)
+        return self.coordinator.is_assumed(*fields)
 
     def _get_value(self, key: str) -> Any | None:
         """Get a data value from the coordinator."""
@@ -162,21 +188,30 @@ class RivianVehicleControlEntity(RivianVehicleEntity):
             self._unsub_settle = None
         await super().async_will_remove_from_hass()
 
-    def _handle_driver_update(self) -> None:
-        """Handle driver update."""
-        entry_data = self.hass.data[DOMAIN][self._config_entry.entry_id]
-        user: UserCoordinator = entry_data[ATTR_COORDINATOR][ATTR_USER]
+    def _key_available(self) -> bool:
+        """Return whether Home Assistant's key is enrolled, paired and enabled."""
+        user = self.coordinator.config_entry.runtime_data.user_coordinator
         phone_info = user.get_enrolled_phone_data(
             self._config_entry.options.get("public_key")
         )
-        device = self.coordinator.drivers_coordinator.get_device_details(
+        # not enrolled any more, such as once the key is removed in the Rivian app
+        return bool(phone_info) and self.coordinator.has_paired_phone(
             phone_info[1].get(self.coordinator.vehicle_id)
         )
-        self._available = device["isPaired"]
+
+    @callback
+    def _handle_driver_update(self) -> None:
+        """Show a key disabled or enabled again in the Rivian app straight away.
+
+        Rather than on the next vehicle update, which can be hours while it sleeps.
+        """
+        if (available := self._key_available()) != self._available:
+            self._available = available
+            self.async_write_ha_state()
 
     async def async_added_to_hass(self) -> None:
         """When entity is added to hass."""
-        self._handle_driver_update()
+        self._available = self._key_available()
         await super().async_added_to_hass()
         self.async_on_remove(
             self.coordinator.drivers_coordinator.async_add_listener(

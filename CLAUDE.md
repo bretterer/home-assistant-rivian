@@ -39,8 +39,8 @@ Use VS Code devcontainer (recommended) - opens at port 8123. The devcontainer au
 - Sets up coordinators and forwards platform setup
 - Creates `UserCoordinator` first to get vehicle list
 - Creates a `VehicleCoordinator` per vehicle
-- Creates a single `WallboxCoordinator` for all wallboxes; if the charging API fails, setup carries on with no wallboxes (`async_load_wallboxes`)
-- Stores everything in `hass.data[DOMAIN][entry_id]`
+- Creates a single `WallboxCoordinator` for all wallboxes; if they fail to load, setup carries on with no wallboxes (`async_load_wallboxes`)
+- Stores everything as `RivianData` in `entry.runtime_data`
 
 **Data Coordinators (`coordinator.py`):**
 
@@ -66,12 +66,16 @@ Custom dataclasses extending HA entity descriptions with Rivian-specific fields 
 **Sensor Definitions (`const.py`):**
 Dictionaries `SENSORS` and `BINARY_SENSORS` keyed by tuples of vehicle models (e.g. `("R1", "R2")`, `("R1T",)`, matched as substrings of the vehicle's model) containing entity descriptions. Binary sensors can also require a `supported_feature`.
 
+**Outside temperature (`outside_temperature.py`, `weather.py`):**
+The vehicle doesn't report an outside temperature. With the `weather_lookups` option on (`CONF_WEATHER_LOOKUPS` in `const.py`, default off) each vehicle gets a `RivianOutsideTemperatureEntity`: `weather.OpenMeteoWeatherClient` (one per config entry, a 15-minute cache per ~1 km grid cell) fetches Open-Meteo's current temperature at the `gnssLocation` rounded to 2 decimals. Lookups happen on the first known location, 15 minutes after each lookup (`async_call_later`, from the lookup's end so the cache has expired), and when the vehicle moved over 1 km, at most once per 5 minutes. A failed lookup (no value) is retried after 1, 2 and 5 minutes (`OUTSIDE_TEMPERATURE_RETRY`), then every 15; a value over an hour old is unavailable. With the option off the entity isn't created and a stale registry entry is removed.
+
 ### Data Flow
 
 1. Vehicle state comes via WebSocket subscriptions (not polling)
 2. `VehicleCoordinator._process_parallax_data()` decodes Parallax messages with `rivian.parallax`, routes charging fields to the `ChargingCoordinator` and merges the rest into vehicle state; `_process_new_data()` does the same for the GraphQL subscription
-3. Invalid sensor values are filtered out using `INVALID_SENSOR_STATES`; the `PARALLAX_*` constants in `const.py` cover fields Parallax leaves out or sends as None
-4. Entities read values via `coordinator.get(field_name)`
+3. Invalid sensor values are filtered out using `INVALID_SENSOR_STATES`; the `PARALLAX_*` constants in `const.py` cover fields Parallax leaves out or sends as None; a position fix's speed over `MAX_PLAUSIBLE_SPEED` (`coordinator.py`), or a navigation fix's speed too fast for the distance from the one before, is dropped, keeping the previous one, as is a tire pressure over `MAX_PLAUSIBLE_TIRE_PRESSURE`
+4. On subscribe, Parallax resends each topic's last message, which for closures, locks and OTA progress can leave fields out. Those fields (`RESTORED_FIELDS`) are saved per config entry (`saved_state.py`) and, after the first subscribe, fill in what's still missing; they stay in `coordinator.assumed_fields` (the entities' `assumed_state`) until Parallax reports them; controls are gated on `coordinator.reported(key)`, which leaves assumed values out
+5. Entities read values via `coordinator.get(field_name)`
 
 ### Vehicle Control
 
@@ -97,5 +101,5 @@ Each platform (sensor, binary_sensor, button, climate, cover, lock, number, sele
 
 ## Key Dependencies
 
-- `rivian-python-client[ble]==2.3.1` - Core API client (includes BLE support for pairing)
-- `homeassistant>=2026.9.0` - Home Assistant core
+- `rivian-python-client[ble]==2.7.0` - Core API client (includes BLE support for pairing)
+- `homeassistant>=2026.11.0` - Home Assistant core

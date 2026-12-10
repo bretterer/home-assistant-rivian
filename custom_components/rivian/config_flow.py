@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+from functools import partial
 import logging
 from typing import Any
 
@@ -11,22 +13,19 @@ from rivian.utils import generate_key_pair
 import voluptuous as vol
 
 from homeassistant.components.zone import DOMAIN as ZONE_DOMAIN
-from homeassistant.config_entries import ConfigEntry, ConfigFlow
+from homeassistant.config_entries import (
+    ConfigEntry,
+    ConfigEntryState,
+    ConfigFlow,
+    OptionsFlow,
+)
 from homeassistant.const import CONF_PASSWORD, CONF_USERNAME, CONF_ZONE
 from homeassistant.core import callback
 from homeassistant.data_entry_flow import FlowResult
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 import homeassistant.helpers.device_registry as dr
-from homeassistant.helpers.schema_config_entry_flow import (
-    SchemaCommonFlowHandler,
-    SchemaFlowError,
-    SchemaFlowFormStep,
-    SchemaOptionsFlowHandler,
-)
 from homeassistant.helpers.selector import (
-    DeviceFilterSelectorConfig,
-    DeviceSelector,
-    DeviceSelectorConfig,
+    BooleanSelector,
     EntitySelector,
     EntitySelectorConfig,
     SelectSelector,
@@ -42,6 +41,8 @@ from .const import (
     CONF_USER_SESSION_TOKEN,
     CONF_VEHICLE_CONTROL,
     CONF_VEHICLE_IMAGE_STYLE,
+    CONF_WEATHER_LOOKUPS,
+    DEFAULT_WEATHER_LOOKUPS,
     DOMAIN,
     IMAGE_STYLE_CEL,
     IMAGE_STYLE_NONE,
@@ -49,15 +50,19 @@ from .const import (
 )
 from .coordinator import UserCoordinator
 from .helpers import get_rivian_api_from_entry, has_verified_2fa
+from .pairing import (
+    PairingFlowMixin,
+    PairingResult,
+    async_is_key_paired,
+    async_update_pair_issue,
+    get_pair_target,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
 
 STEP_OTP_DATA_SCHEMA = vol.Schema({vol.Required(CONF_OTP): str})
-R1S = DeviceFilterSelectorConfig(integration=DOMAIN, manufacturer="Rivian", model="R1S")
-R1T = DeviceFilterSelectorConfig(integration=DOMAIN, manufacturer="Rivian", model="R1T")
-R2 = DeviceFilterSelectorConfig(integration=DOMAIN, manufacturer="Rivian", model="R2")
-OPTIONS_SCHEMA = vol.Schema(
+SETTINGS_SCHEMA = vol.Schema(
     {
         vol.Optional(CONF_VEHICLE_IMAGE_STYLE, default=IMAGE_STYLE_CEL): SelectSelector(
             SelectSelectorConfig(
@@ -66,114 +71,434 @@ OPTIONS_SCHEMA = vol.Schema(
                 translation_key="image_style",
             )
         ),
-        vol.Optional(CONF_VEHICLE_CONTROL): DeviceSelector(
-            DeviceSelectorConfig(multiple=True, filter=[R1S, R1T, R2])
-        ),
         vol.Optional(CONF_ZONE): EntitySelector(
             EntitySelectorConfig(domain=ZONE_DOMAIN, multiple=True)
         ),
+        vol.Optional(
+            CONF_WEATHER_LOOKUPS, default=DEFAULT_WEATHER_LOOKUPS
+        ): BooleanSelector(),
     }
 )
+_SETTINGS_DEFAULTS = {
+    key.schema: key.default()
+    for key in SETTINGS_SCHEMA.schema
+    if key.default is not vol.UNDEFINED
+}
+# Menu steps for one vehicle, followed by its ID
+STEP_ADD_KEY = "add_key_"
+STEP_PAIR_KEY = "pair_key_"
+STEP_REMOVE_KEY = "remove_key_"
+STEP_ENABLE_KEY = "enable_key_"
 
 
-async def validate_vehicle_control(
-    handler: SchemaCommonFlowHandler, user_input: dict[str, Any]
-) -> dict[str, Any]:
-    """Validate vehicle control."""
-    hass = handler.parent_handler.hass
-    entry = handler.parent_handler.config_entry
-    api = get_rivian_api_from_entry(hass, entry)
-    user = UserCoordinator(
-        hass=hass, config_entry=entry, client=api, include_phones=True
-    )
-    await user.async_refresh()
-    user_id = user.data["id"]
-    vehicles = user.get_vehicles()
-    vehicle_control = user_input.get(CONF_VEHICLE_CONTROL, [])
-    device_registry = dr.async_get(hass)
+class RivianOptionsFlow(PairingFlowMixin, OptionsFlow):
+    """Change the settings, or set up or remove the phone key for one vehicle.
 
-    if vehicle_control and not entry.options.get("private_key"):
-        public_key, private_key = generate_key_pair()
-        user_input["public_key"] = public_key
-        user_input["private_key"] = private_key
-    else:
+    The menu lists each vehicle: steps named STEP_ADD_KEY, STEP_PAIR_KEY,
+    STEP_ENABLE_KEY or STEP_REMOVE_KEY followed by its ID. Adding or removing a key, which changes
+    the vehicle's keys through the API, is confirmed first, with a way back.
+    """
+
+    def __init__(self) -> None:
+        """Initialize."""
+        self._user: UserCoordinator | None = None
+        self._vehicles: dict[str, dict[str, Any]] = {}
+        # Home Assistant's key, by vehicle it's enrolled to: whether it's paired
+        self._keys: dict[str, bool] = {}
+        self._vehicle_id: str | None = None
+        self._enroll_task: asyncio.Task[str | None] | None = None
+        self._enroll_error: str | None = None
+
+    def __getattr__(self, name: str) -> Any:
+        """Return the step for a vehicle's menu option."""
+        for prefix, step in (
+            (STEP_ADD_KEY, self._async_step_add_key),
+            (STEP_PAIR_KEY, self._async_step_pair_key),
+            (STEP_REMOVE_KEY, self._async_step_remove_key),
+            (STEP_ENABLE_KEY, self._async_step_enable_key),
+        ):
+            if name.startswith(f"async_step_{prefix}"):
+                vehicle_id = name.removeprefix(f"async_step_{prefix}")
+                if vehicle_id in self.__dict__.get("_vehicles", {}):
+                    return partial(step, vehicle_id)
+        raise AttributeError(name)
+
+    async def _async_load(self, fresh: bool = False) -> bool:
+        """Load the vehicles and which have Home Assistant's key.
+
+        Uses what the loaded entry already has, so the menu opens at once, unless
+        `fresh`, as after adding a key.
+        """
+        entry = self.config_entry
         public_key = entry.options.get("public_key")
-    if enrolled_data := user.get_enrolled_phone_data(public_key=public_key):
-        vehicle_identity = enrolled_data[1]
-    else:
-        vehicle_identity = {}
+        if not fresh and entry.state is ConfigEntryState.LOADED:
+            data = entry.runtime_data
+            user = data.user_coordinator
+            enrolled = user.get_enrolled_phone_data(public_key) if public_key else None
+            identities = enrolled[1] if enrolled else {}
+            if (
+                user.data
+                and all(
+                    vehicle_id in data.vehicle_coordinators for vehicle_id in identities
+                )
+                # a key added since, as one Rivian didn't list yet, isn't missing
+                and self._controlled_vehicles(user.get_vehicles()) <= identities.keys()
+            ):
+                self._user = user
+                self._vehicles = user.get_vehicles()
+                self._keys = {}
+                for vehicle_id, identity_id in identities.items():
+                    if vehicle_id in self._vehicles:
+                        device = data.vehicle_coordinators[
+                            vehicle_id
+                        ].drivers_coordinator.get_device_details(identity_id)
+                        self._keys[vehicle_id] = bool(device and device["isPaired"])
+                return True
+        api = get_rivian_api_from_entry(self.hass, entry)
+        try:
+            user = UserCoordinator(
+                hass=self.hass, config_entry=entry, client=api, include_phones=True
+            )
+            await user.async_refresh()
+        finally:
+            await api.close()
+        if not user.last_update_success or not user.data:
+            return False
+        self._user = user
+        self._vehicles = user.get_vehicles()
+        self._keys = {}
+        if public_key and (enrolled := user.get_enrolled_phone_data(public_key)):
+            for vehicle_id, identity_id in enrolled[1].items():
+                if vehicle_id in self._vehicles:
+                    self._keys[vehicle_id] = bool(
+                        await async_is_key_paired(
+                            self.hass, entry, vehicle_id, identity_id
+                        )
+                    )
+        return True
 
-    if vehicle_control:
-        control_vehicles = {
-            identifier[1]: device_id
-            for device_id in vehicle_control
-            if (device := device_registry.async_get(device_id))
+    def _controlled_vehicles(self, vehicles: dict[str, Any]) -> set[str]:
+        """Return the vehicles in the vehicle control option.
+
+        By their ID, leaving out the devices' other identifier, the VIN.
+        """
+        registry = dr.async_get(self.hass)
+        return {
+            identifier[1]
+            for device_id in self.config_entry.options.get(CONF_VEHICLE_CONTROL, [])
+            if (device := registry.async_get(device_id))
             for identifier in device.identifiers
             if identifier[0] == DOMAIN and identifier[1] in vehicles
         }
-    else:
-        control_vehicles = {}
 
-    # Enrolling a new phone key grants new access, so require 2FA first.
-    # Re-authenticating records it when Rivian asks for an OTP.
-    to_enroll = [v for v in control_vehicles if v not in vehicle_identity]
-    if to_enroll and not has_verified_2fa(entry, user.data):
-        await api.close()
-        entry.async_start_reauth(hass)
-        raise SchemaFlowError("2fa_unverified")
+    def _name(self, vehicle_id: str) -> str:
+        return self._vehicles[vehicle_id]["name"]
 
-    for vehicle_id, vehicle in vehicles.items():
-        vehicle_name = vehicle["name"]
+    def _placeholders(self, vehicle_id: str) -> dict[str, str]:
+        return {
+            "vehicle": self._name(vehicle_id),
+            "key": self.hass.config.location_name,
+        }
 
-        # check if phone needs to be enrolled
-        if vehicle_id in control_vehicles and vehicle_id not in vehicle_identity:
-            success = False
-            try:
-                if not (
-                    success := await api.enroll_phone(
-                        user_id=user_id,
-                        vehicle_id=vehicle["id"],
-                        device_type="HA",
-                        device_name=hass.config.location_name,
-                        public_key=public_key,
-                    )
-                ):
-                    _LOGGER.warning("Unable to enable control for %s", vehicle_name)
-            except RivianPhoneLimitReachedError as err:
-                _LOGGER.error(
-                    "Unable to enable control for %s: phone limit reached", vehicle_name
+    async def async_step_init(
+        self, user_input: dict[str, Any] | None = None
+    ) -> FlowResult:
+        """Offer the settings, and setting up or removing each vehicle's key."""
+        if self._user is None and not await self._async_load():
+            return self.async_abort(reason="cannot_connect")
+        menu = {"settings": "Settings"}
+        for vehicle_id in self._vehicles:
+            name = self._name(vehicle_id)
+            if vehicle_id not in self._keys:
+                menu[f"{STEP_ADD_KEY}{vehicle_id}"] = f"Set up a phone key for {name}"
+            elif not self._keys[vehicle_id]:
+                menu[f"{STEP_PAIR_KEY}{vehicle_id}"] = f"Pair {name}"
+            elif not self.config_entry.options.get(CONF_VEHICLE_CONTROL):
+                # A paired key without vehicle control, which setup needs to give
+                # its controls, as an earlier version left when removing the key
+                # failed. Without this, only removing and pairing it again would
+                menu[f"{STEP_ENABLE_KEY}{vehicle_id}"] = (
+                    f"Turn on vehicle control for {name}"
                 )
-                await api.close()
-                raise SchemaFlowError("phone_limit") from err
-            except Exception as ex:  # noqa: BLE001
-                _LOGGER.error("Unable to enable control for %s: %s", vehicle_name, ex)
-            if not success:
-                user_input[CONF_VEHICLE_CONTROL] = [
-                    vehicle
-                    for vehicle in user_input[CONF_VEHICLE_CONTROL]
-                    if vehicle != control_vehicles[vehicle_id]
-                ]
+        for vehicle_id in self._keys:
+            menu[f"{STEP_REMOVE_KEY}{vehicle_id}"] = (
+                f"Remove the phone key from {self._name(vehicle_id)}"
+            )
+        return self.async_show_menu(step_id="init", menu_options=menu)
 
-        # check if phone needs to be disenrolled
-        elif vehicle_id not in control_vehicles and vehicle_id in vehicle_identity:
-            success = False
-            try:
-                identity_id = vehicle_identity[vehicle_id]
-                if not (success := await api.disenroll_phone(identity_id=identity_id)):
-                    _LOGGER.warning("Unable to disable control for %s", vehicle_name)
-            except Exception as ex:  # noqa: BLE001
-                _LOGGER.error("Unable to disable control for %s: %s", vehicle_name, ex)
-            # should we do something else if unable to disenroll?
+    async def async_step_settings(
+        self, user_input: dict[str, Any] | None = None
+    ) -> FlowResult:
+        """Change the settings."""
+        if user_input is not None:
+            options = {
+                key: value
+                for key, value in self.config_entry.options.items()
+                if key not in SETTINGS_SCHEMA.schema
+            } | user_input
+            # forms have no back button, so submitting without changes goes back;
+            # an unset setting is submitted as its default
+            if options == _SETTINGS_DEFAULTS | dict(self.config_entry.options):
+                return await self.async_step_init()
+            return self.async_create_entry(data=options)
+        return self.async_show_form(
+            step_id="settings",
+            data_schema=self.add_suggested_values_to_schema(
+                SETTINGS_SCHEMA, self.config_entry.options
+            ),
+        )
 
-    await api.close()
-    return user_input
+    async def _async_step_enable_key(
+        self, vehicle_id: str, user_input: dict[str, Any] | None = None
+    ) -> FlowResult:
+        """Give a paired key its vehicle controls back, which reloads the entry."""
+        options = dict(self.config_entry.options)
+        self._set_vehicle_control(options, vehicle_id, True)
+        return self.async_create_entry(data=options)
 
+    async def _async_step_add_key(
+        self, vehicle_id: str, user_input: dict[str, Any] | None = None
+    ) -> FlowResult:
+        """Confirm adding a phone key to the vehicle."""
+        self._vehicle_id = vehicle_id
+        return await self.async_step_add_key()
 
-OPTIONS_FLOW = {
-    "init": SchemaFlowFormStep(
-        OPTIONS_SCHEMA, validate_user_input=validate_vehicle_control
-    )
-}
+    async def async_step_add_key(
+        self, user_input: dict[str, Any] | None = None
+    ) -> FlowResult:
+        """Confirm adding a phone key to the chosen vehicle, or go back."""
+        assert self._vehicle_id
+        return self.async_show_menu(
+            step_id="add_key",
+            menu_options=["add_key_confirm", "init"],
+            description_placeholders=self._placeholders(self._vehicle_id),
+        )
+
+    async def async_step_add_key_confirm(
+        self, user_input: dict[str, Any] | None = None
+    ) -> FlowResult:
+        """Add the phone key to the vehicle while showing progress."""
+        assert self._user and self._vehicle_id
+        if self._enroll_task is None:
+            # Enrolling a new phone key grants new access, so require 2FA
+            # first. Re-authenticating records it when Rivian asks for an OTP.
+            if not has_verified_2fa(self.config_entry, self._user.data):
+                self.config_entry.async_start_reauth(self.hass)
+                return self.async_abort(reason="2fa_unverified")
+            self._enroll_task = self.hass.async_create_task(
+                self._async_enroll(self._vehicle_id)
+            )
+        if not self._enroll_task.done():
+            return self.async_show_progress(
+                step_id="add_key_confirm",
+                progress_action="enroll",
+                progress_task=self._enroll_task,
+                description_placeholders=self._placeholders(self._vehicle_id),
+            )
+        task, self._enroll_task = self._enroll_task, None
+        try:
+            self._enroll_error = task.result()
+        except Exception:
+            _LOGGER.exception("Error adding the phone key")
+            self._enroll_error = "enroll_failed"
+        return self.async_show_progress_done(
+            next_step_id="enroll_failed" if self._enroll_error else "pair_key"
+        )
+
+    async def async_step_enroll_failed(
+        self, user_input: dict[str, Any] | None = None
+    ) -> FlowResult:
+        """Explain why the phone key couldn't be added."""
+        assert self._vehicle_id and self._enroll_error
+        return self.async_abort(
+            reason=self._enroll_error,
+            description_placeholders=self._placeholders(self._vehicle_id),
+        )
+
+    async def async_step_pair_key(
+        self, user_input: dict[str, Any] | None = None
+    ) -> FlowResult:
+        """Walk through pairing with the chosen vehicle."""
+        assert self._user and self._vehicle_id
+        if not get_pair_target(
+            self._user, self.config_entry.options.get("public_key"), self._vehicle_id
+        ):
+            # added, but Rivian doesn't list the new key yet
+            return self.async_abort(
+                reason="key_not_loaded",
+                description_placeholders=self._placeholders(self._vehicle_id),
+            )
+        return await self._async_step_pair_key(self._vehicle_id)
+
+    async def _async_step_pair_key(
+        self, vehicle_id: str, user_input: dict[str, Any] | None = None
+    ) -> FlowResult:
+        """Walk through pairing with the vehicle its key is enrolled to."""
+        assert self._user
+        if not (
+            target := get_pair_target(
+                self._user, self.config_entry.options.get("public_key"), vehicle_id
+            )
+        ):
+            return self.async_abort(
+                reason="enroll_failed",
+                description_placeholders=self._placeholders(vehicle_id),
+            )
+        # an enrolled key may have been left out of vehicle control, which setup
+        # needs to give the vehicle its controls
+        options = dict(self.config_entry.options)
+        self._set_vehicle_control(options, vehicle_id, True)
+        if set(options[CONF_VEHICLE_CONTROL]) != set(
+            self.config_entry.options.get(CONF_VEHICLE_CONTROL, [])
+        ):
+            self.hass.config_entries.async_update_entry(
+                self.config_entry, options=options
+            )
+        self._pair_entry = self.config_entry
+        self._pair_target = target
+        return await self.async_step_pair_instructions()
+
+    async def _async_enroll(self, vehicle_id: str) -> str | None:
+        """Enroll Home Assistant's phone key to the vehicle; return any error.
+
+        A new key pair is saved before it's sent, so a request that may have
+        enrolled it, or one cancelled by closing the dialog, doesn't lose the
+        private key of an enrolled phone. Vehicle control is saved once it's
+        enrolled, before pairing, so cancelling the pairing doesn't lose it.
+        """
+        assert self._user
+        entry = self.config_entry
+        if not entry.options.get("private_key"):
+            public_key, private_key = generate_key_pair()
+            self.hass.config_entries.async_update_entry(
+                entry,
+                options={
+                    **entry.options,
+                    "public_key": public_key,
+                    "private_key": private_key,
+                },
+            )
+        vehicle = self._vehicles[vehicle_id]
+        api = get_rivian_api_from_entry(self.hass, entry)
+        try:
+            if not await api.enroll_phone(
+                user_id=self._user.data["id"],
+                vehicle_id=vehicle["id"],
+                device_type="HA",
+                device_name=self.hass.config.location_name,
+                public_key=entry.options["public_key"],
+            ):
+                _LOGGER.warning("Unable to enable control for %s", vehicle["name"])
+                return "enroll_failed"
+        except RivianPhoneLimitReachedError:
+            _LOGGER.error(
+                "Unable to enable control for %s: phone limit reached",
+                vehicle["name"],
+            )
+            return "phone_limit"
+        except Exception as ex:  # noqa: BLE001
+            _LOGGER.error("Unable to enable control for %s: %s", vehicle["name"], ex)
+            return "enroll_failed"
+        finally:
+            await api.close()
+        # the latest options, which another flow may have changed meanwhile
+        options = dict(entry.options)
+        self._set_vehicle_control(options, vehicle_id, True)
+        self.hass.config_entries.async_update_entry(entry, options=options)
+        # the new key's identity
+        if not await self._async_load(fresh=True):
+            return "key_not_loaded"
+        return None
+
+    def _set_vehicle_control(
+        self, options: dict[str, Any], vehicle_id: str, enabled: bool
+    ) -> None:
+        """Add or remove the vehicle's device in the vehicle control option."""
+        control = [
+            device_id
+            for device_id in options.get(CONF_VEHICLE_CONTROL, [])
+            if (device := dr.async_get(self.hass).async_get(device_id))
+            and (DOMAIN, vehicle_id) not in device.identifiers
+        ]
+        if enabled:
+            # the vehicle's device, created if the entry hasn't set it up yet
+            device = dr.async_get(self.hass).async_get_or_create(
+                config_entry_id=self.config_entry.entry_id,
+                identifiers={(DOMAIN, vehicle_id)},
+            )
+            control.append(device.id)
+        options[CONF_VEHICLE_CONTROL] = control
+
+    async def _async_step_remove_key(
+        self, vehicle_id: str, user_input: dict[str, Any] | None = None
+    ) -> FlowResult:
+        """Confirm removing the phone key from the vehicle."""
+        self._vehicle_id = vehicle_id
+        return await self.async_step_remove_key()
+
+    async def async_step_remove_key(
+        self, user_input: dict[str, Any] | None = None
+    ) -> FlowResult:
+        """Confirm removing the phone key from the chosen vehicle, or go back."""
+        assert self._vehicle_id
+        return self.async_show_menu(
+            step_id="remove_key",
+            menu_options=["remove_key_confirm", "init"],
+            description_placeholders=self._placeholders(self._vehicle_id),
+        )
+
+    async def async_step_remove_key_confirm(
+        self, user_input: dict[str, Any] | None = None
+    ) -> FlowResult:
+        """Remove the phone key from the vehicle."""
+        assert self._user and self._vehicle_id
+        vehicle_id = self._vehicle_id
+        entry = self.config_entry
+        enrolled = self._user.get_enrolled_phone_data(entry.options.get("public_key"))
+        api = get_rivian_api_from_entry(self.hass, entry)
+        try:
+            removed = bool(enrolled) and await api.disenroll_phone(
+                identity_id=enrolled[1][vehicle_id]
+            )
+        except Exception as ex:  # noqa: BLE001
+            _LOGGER.error(
+                "Unable to disable control for %s: %s", self._name(vehicle_id), ex
+            )
+            removed = False
+        finally:
+            await api.close()
+        if not removed:
+            return self.async_abort(
+                reason="remove_failed",
+                description_placeholders=self._placeholders(vehicle_id),
+            )
+        options = dict(entry.options)
+        self._set_vehicle_control(options, vehicle_id, False)
+        async_update_pair_issue(self.hass, entry, vehicle_id, "", False)
+        if not self.hass.config_entries.async_update_entry(entry, options=options):
+            # unchanged options don't reload the entry, which drops the controls
+            self.hass.config_entries.async_schedule_reload(entry.entry_id)
+        return self.async_abort(
+            reason="key_removed",
+            description_placeholders=self._placeholders(vehicle_id),
+        )
+
+    async def _async_pair_finished(self) -> FlowResult:
+        if self._pair_result is PairingResult.UNCONFIRMED:
+            # the controls come once Rivian confirms the key
+            return self.async_abort(
+                reason="keep_waiting",
+                description_placeholders=self._pair_placeholders(),
+            )
+        # the key and options were saved when it was added
+        return self.async_abort(
+            reason="paired", description_placeholders=self._pair_placeholders()
+        )
+
+    async def _async_pair_later(self) -> FlowResult:
+        return self.async_abort(
+            reason="pair_later", description_placeholders=self._pair_placeholders()
+        )
 
 
 def _get_schema_credential_fields(
@@ -223,9 +548,9 @@ class RivianFlowHandler(ConfigFlow, domain=DOMAIN):
 
     @staticmethod
     @callback
-    def async_get_options_flow(config_entry: ConfigEntry) -> SchemaOptionsFlowHandler:
+    def async_get_options_flow(config_entry: ConfigEntry) -> RivianOptionsFlow:
         """Get the options flow for this handler."""
-        return SchemaOptionsFlowHandler(config_entry, OPTIONS_FLOW)
+        return RivianOptionsFlow()
 
     # pylint: disable=protected-access
     async def async_step_user(

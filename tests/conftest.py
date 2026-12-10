@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass
-from datetime import UTC
+from datetime import UTC, time
 from enum import IntFlag, StrEnum
 import inspect
 import os
@@ -44,6 +44,17 @@ class DynamicEnumMeta(type):
 
 class DynamicEnum(metaclass=DynamicEnumMeta):
     """Base dynamic class for device and state classes."""
+
+
+class VehicleCommandMeta(type):
+    """Metaclass that provides attributes as their own names, like a StrEnum."""
+
+    def __getattr__(cls, name: str) -> str:
+        return name
+
+
+class VehicleCommandMock(metaclass=VehicleCommandMeta):
+    """Stands in for the VehicleCommand StrEnum, whose members equal their names."""
 
 
 class DynamicModule(types.ModuleType):
@@ -100,6 +111,7 @@ def _setup_mock_environment() -> None:
             vol_mod.In = identity  # type: ignore[attr-defined]
             vol_mod.All = identity  # type: ignore[attr-defined]
             vol_mod.Any = identity  # type: ignore[attr-defined]
+            vol_mod.Invalid = type("Invalid", (Exception,), {})  # type: ignore[attr-defined]
             sys.modules["voluptuous"] = vol_mod
 
     if "homeassistant" not in sys.modules:
@@ -125,7 +137,12 @@ def _setup_mock_environment() -> None:
                 return (domain, service) in self.services
 
             def async_register(
-                self, domain: str, service: str, handler: Any, schema: Any = None
+                self,
+                domain: str,
+                service: str,
+                handler: Any,
+                schema: Any = None,
+                supports_response: Any = None,
             ) -> None:
                 self.services[(domain, service)] = handler
 
@@ -197,9 +214,15 @@ def _setup_mock_environment() -> None:
             func._hass_callback = True
             return func
 
+        class SupportsResponse(StrEnum):
+            NONE = "none"
+            OPTIONAL = "optional"
+            ONLY = "only"
+
         core_mod.HomeAssistant = MockHomeAssistant  # type: ignore[attr-defined]
         core_mod.ServiceCall = MockServiceCall  # type: ignore[attr-defined]
         core_mod.callback = callback  # type: ignore[attr-defined]
+        core_mod.SupportsResponse = SupportsResponse  # type: ignore[attr-defined]
         sys.modules["homeassistant.core"] = core_mod
         ha_mod.core = core_mod  # type: ignore[attr-defined]
 
@@ -209,6 +232,7 @@ def _setup_mock_environment() -> None:
         class Platform(StrEnum):
             BINARY_SENSOR = "binary_sensor"
             BUTTON = "button"
+            CAMERA = "camera"
             CLIMATE = "climate"
             COVER = "cover"
             DEVICE_TRACKER = "device_tracker"
@@ -225,7 +249,15 @@ def _setup_mock_environment() -> None:
         const_mod.DEGREE = "°"  # type: ignore[attr-defined]
         const_mod.PERCENTAGE = "%"  # type: ignore[attr-defined]
         const_mod.SIGNAL_STRENGTH_DECIBELS_MILLIWATT = "dBm"  # type: ignore[attr-defined]
+        # Real values, as the actions' schemas are keyed by them
+        const_mod.ATTR_DEVICE_ID = "device_id"  # type: ignore[attr-defined]
+        const_mod.ATTR_LATITUDE = "latitude"  # type: ignore[attr-defined]
+        const_mod.ATTR_LOCATION = "location"  # type: ignore[attr-defined]
+        const_mod.ATTR_LONGITUDE = "longitude"  # type: ignore[attr-defined]
+        const_mod.ATTR_NAME = "name"  # type: ignore[attr-defined]
+        const_mod.ATTR_TEMPERATURE = "temperature"  # type: ignore[attr-defined]
         const_mod.CONF_EMAIL = "email"  # type: ignore[attr-defined]
+        const_mod.CONF_USERNAME = "username"  # type: ignore[attr-defined]
         const_mod.CONF_LATITUDE = "latitude"  # type: ignore[attr-defined]
         const_mod.CONF_LONGITUDE = "longitude"  # type: ignore[attr-defined]
         const_mod.CONF_ZONE = "zone"  # type: ignore[attr-defined]
@@ -240,7 +272,13 @@ def _setup_mock_environment() -> None:
         const_mod.UnitOfPower = DynamicEnum  # type: ignore[attr-defined]
         const_mod.UnitOfPressure = DynamicEnum  # type: ignore[attr-defined]
         const_mod.UnitOfSpeed = DynamicEnum  # type: ignore[attr-defined]
-        const_mod.UnitOfTemperature = DynamicEnum  # type: ignore[attr-defined]
+
+        class UnitOfTemperature(StrEnum):
+            CELSIUS = "°C"
+            FAHRENHEIT = "°F"
+            KELVIN = "K"
+
+        const_mod.UnitOfTemperature = UnitOfTemperature  # type: ignore[attr-defined]
         const_mod.UnitOfTime = DynamicEnum  # type: ignore[attr-defined]
         sys.modules["homeassistant.const"] = const_mod
         ha_mod.const = const_mod  # type: ignore[attr-defined]
@@ -249,8 +287,46 @@ def _setup_mock_environment() -> None:
         exc_mod = DynamicExceptionModule("homeassistant.exceptions", is_package=False)
         exc_mod.ConfigEntryNotReady = type("ConfigEntryNotReady", (Exception,), {})  # type: ignore[attr-defined]
         exc_mod.ConfigEntryAuthFailed = type("ConfigEntryAuthFailed", (Exception,), {})  # type: ignore[attr-defined]
+
+        class Unauthorized(Exception):
+            """Mirror HA's Unauthorized, which takes keyword-only details."""
+
+            def __init__(
+                self,
+                context: Any = None,
+                user_id: str | None = None,
+                entity_id: str | None = None,
+                config_entry_id: str | None = None,
+                perm_category: str | None = None,
+                permission: str | None = None,
+            ) -> None:
+                super().__init__(self.__class__.__name__)
+                self.context = context
+                self.user_id = user_id
+                self.perm_category = perm_category
+                self.permission = permission
+
+        exc_mod.Unauthorized = Unauthorized  # type: ignore[attr-defined]
+        exc_mod.UnknownUser = type("UnknownUser", (Unauthorized,), {})  # type: ignore[attr-defined]
         sys.modules["homeassistant.exceptions"] = exc_mod
         ha_mod.exceptions = exc_mod  # type: ignore[attr-defined]
+
+        # auth permission constants used by service permission checks
+        auth_mod = DynamicModule("homeassistant.auth", is_package=True)
+        permissions_mod = DynamicModule(
+            "homeassistant.auth.permissions", is_package=True
+        )
+        permissions_const_mod = DynamicModule(
+            "homeassistant.auth.permissions.const", is_package=False
+        )
+        permissions_const_mod.CAT_ENTITIES = "entities"  # type: ignore[attr-defined]
+        permissions_const_mod.POLICY_CONTROL = "control"  # type: ignore[attr-defined]
+        permissions_mod.const = permissions_const_mod  # type: ignore[attr-defined]
+        auth_mod.permissions = permissions_mod  # type: ignore[attr-defined]
+        ha_mod.auth = auth_mod  # type: ignore[attr-defined]
+        sys.modules["homeassistant.auth"] = auth_mod
+        sys.modules["homeassistant.auth.permissions"] = permissions_mod
+        sys.modules["homeassistant.auth.permissions.const"] = permissions_const_mod
 
         # config_entries
         config_entries_mod = DynamicModule(
@@ -346,6 +422,22 @@ def _setup_mock_environment() -> None:
             "homeassistant.helpers.device_registry", is_package=False
         )
         helpers_mod.device_registry.DeviceEntry = SubscriptableMock  # type: ignore[attr-defined]
+        helpers_mod.device_registry.CONNECTION_NETWORK_MAC = "mac"  # type: ignore[attr-defined]
+
+        def format_mac(mac: str) -> str:
+            """Format a MAC address like Home Assistant's format_mac."""
+            if len(mac) == 17 and mac.count(":") == 5:
+                return mac.lower()
+            to_test = mac
+            if len(to_test) == 17 and to_test.count("-") == 5:
+                to_test = to_test.replace("-", "")
+            elif len(to_test) == 14 and to_test.count(".") == 2:
+                to_test = to_test.replace(".", "")
+            if len(to_test) == 12:
+                return ":".join(to_test.lower()[i : i + 2] for i in range(0, 12, 2))
+            return mac
+
+        helpers_mod.device_registry.format_mac = format_mac  # type: ignore[attr-defined]
         helpers_mod.issue_registry = DynamicModule(
             "homeassistant.helpers.issue_registry", is_package=False
         )
@@ -358,6 +450,18 @@ def _setup_mock_environment() -> None:
 
             def __init__(self, *args: Any, **kwargs: Any) -> None:
                 pass
+
+            _update_interval: Any = None
+
+            @property
+            def update_interval(self) -> Any:
+                return self._update_interval
+
+            @update_interval.setter
+            def update_interval(self, value: Any) -> None:
+                # like Home Assistant's, which keeps the interval in use here too
+                self._update_interval = value
+                self._update_interval_seconds = value.total_seconds() if value else None
 
         class MockCoordinatorEntity(MockEntity, Generic[T]):
             """Mock CoordinatorEntity."""
@@ -429,6 +533,29 @@ def _setup_mock_environment() -> None:
         cv_mod.ensure_list = lambda x: x if isinstance(x, list) else [x]  # type: ignore[attr-defined]
         cv_mod.positive_int = int  # type: ignore[attr-defined]
         cv_mod.url = str  # type: ignore[attr-defined]
+        # floats, without Home Assistant's range checks
+        cv_mod.latitude = float  # type: ignore[attr-defined]
+        cv_mod.longitude = float  # type: ignore[attr-defined]
+
+        def cv_time(value: Any) -> time:
+            """Like Home Assistant's cv.time and dt_util.parse_time."""
+            import voluptuous as vol
+
+            if isinstance(value, time):
+                return value
+            parts = str(value).split(":")
+            if len(parts) >= 2:
+                try:
+                    return time(
+                        int(parts[0]),
+                        int(parts[1]),
+                        int(parts[2]) if len(parts) > 2 else 0,
+                    )
+                except (ValueError, OverflowError):
+                    pass
+            raise vol.Invalid(f"Invalid time specified: {value}")
+
+        cv_mod.time = cv_time  # type: ignore[attr-defined]
         sys.modules["homeassistant.helpers.config_validation"] = cv_mod
         helpers_mod.config_validation = cv_mod
 
@@ -570,6 +697,13 @@ def _setup_mock_environment() -> None:
                 self.async_load = AsyncMock(side_effect=self._mock_async_load)
                 self.async_save = AsyncMock(side_effect=self._mock_async_save)
                 self.async_remove = AsyncMock(side_effect=self._mock_async_remove)
+                self.async_delay_save = MagicMock(
+                    side_effect=self._mock_async_delay_save
+                )
+
+            def _mock_async_delay_save(self, data_func: Any, delay: float = 0) -> None:
+                # saved at once, so tests needn't wait
+                self._data = data_func()
 
             async def _mock_async_load(self) -> Any:
                 return self._data
@@ -677,6 +811,7 @@ def _setup_mock_environment() -> None:
         descs: dict[str, type] = {
             "binary_sensor": BinarySensorEntityDescription,
             "button": ButtonEntityDescription,
+            "camera": EntityDescription,
             "climate": EntityDescription,
             "cover": CoverEntityDescription,
             "device_tracker": EntityDescription,
@@ -707,6 +842,10 @@ def _setup_mock_environment() -> None:
             submod.SensorStateClass = DynamicEnum  # type: ignore[attr-defined]
             sys.modules[f"homeassistant.components.{comp_name}"] = submod
             setattr(comp_mod, comp_name, submod)
+        sys.modules["homeassistant.components.camera"].CameraEntityFeature = DynamicEnum  # type: ignore[attr-defined]
+
+        # number: the precondition entities set their display mode at import
+        sys.modules["homeassistant.components.number"].NumberMode = DynamicEnum  # type: ignore[attr-defined]
 
         # cover: the feature flags RivianCoverEntity combines at import
         class CoverEntityFeature(IntFlag):
@@ -716,6 +855,31 @@ def _setup_mock_environment() -> None:
             CLOSE = 2
 
         comp_mod.cover.CoverEntityFeature = CoverEntityFeature  # type: ignore[attr-defined]
+
+        # update: the feature flags RivianUpdateEntity combines at import
+        class UpdateEntityFeature(IntFlag):
+            """Mock UpdateEntityFeature."""
+
+            INSTALL = 1
+            PROGRESS = 4
+            RELEASE_NOTES = 16
+
+        comp_mod.update.UpdateEntityFeature = UpdateEntityFeature  # type: ignore[attr-defined]
+
+        class ClimateEntityFeature(IntFlag):
+            TARGET_TEMPERATURE = 1
+            PRESET_MODE = 16
+            TURN_OFF = 128
+            TURN_ON = 256
+
+        class HVACMode(StrEnum):
+            OFF = "off"
+            HEAT = "heat"
+            HEAT_COOL = "heat_cool"
+
+        climate_mod = sys.modules["homeassistant.components.climate"]
+        climate_mod.ClimateEntityFeature = ClimateEntityFeature  # type: ignore[attr-defined]
+        climate_mod.HVACMode = HVACMode  # type: ignore[attr-defined]
 
         # homeassistant.components.websocket_api: backs websocket_api.py
         # (registered from __init__.py). No test in this suite exercises the
@@ -760,6 +924,20 @@ def _setup_mock_environment() -> None:
         sys.modules["homeassistant.components.zone"] = zone_mod
         comp_mod.zone = zone_mod  # type: ignore[attr-defined]
 
+        # button.py imports bluetooth for phone pairing
+        bluetooth_mod = DynamicModule(
+            "homeassistant.components.bluetooth", is_package=False
+        )
+        sys.modules["homeassistant.components.bluetooth"] = bluetooth_mod
+        comp_mod.bluetooth = bluetooth_mod  # type: ignore[attr-defined]
+        # frontend/http: the integration serves its dashboard cards
+        for comp_name in ("frontend", "http"):
+            comp_submod = DynamicModule(
+                f"homeassistant.components.{comp_name}", is_package=False
+            )
+            sys.modules[f"homeassistant.components.{comp_name}"] = comp_submod
+            setattr(comp_mod, comp_name, comp_submod)
+
         # homeassistant.util.dt: backs statistics.py (imported transitively via
         # __init__.py -> history_backfill.py -> statistics.py). No test in this
         # suite targets statistics.py directly, so these only need to import
@@ -794,6 +972,54 @@ def _setup_mock_environment() -> None:
         dt_mod.utcnow = _utcnow  # type: ignore[attr-defined]
         sys.modules["homeassistant.util.dt"] = dt_mod
         util_mod.dt = dt_mod  # type: ignore[attr-defined]
+
+        # homeassistant.util.unit_conversion: services.py converts action
+        # temperatures; only needs to import cleanly here.
+        unit_conversion_mod = DynamicModule(
+            "homeassistant.util.unit_conversion", is_package=False
+        )
+
+        class TemperatureConverter:
+            """Converts between °C and °F with Home Assistant's formulas.
+
+            Including their rounding errors. Other units are rejected.
+            """
+
+            @staticmethod
+            def convert(value: float, from_unit: str, to_unit: str) -> float:
+                units = {"°C", "°F"}
+                if str(from_unit) not in units or str(to_unit) not in units:
+                    raise ValueError(f"{from_unit} to {to_unit} isn't supported")
+                if str(from_unit) == str(to_unit):
+                    return value
+                if str(to_unit) == "°F":
+                    return (value * 1.8) + 32.0
+                return (value - 32.0) / 1.8
+
+        class _FactorConverter:
+            """Converts by factors to a base unit, keyed by the mocked unit names."""
+
+            factors: dict[str, float] = {}
+
+            @classmethod
+            def convert(cls, value: float, from_unit: str, to_unit: str) -> float:
+                return value * cls.factors[str(from_unit)] / cls.factors[str(to_unit)]
+
+        class DistanceConverter(_FactorConverter):
+            factors = {"meters": 1.0, "feet": 0.3048, "kilometers": 1000.0}
+
+        class SpeedConverter(_FactorConverter):
+            factors = {
+                "meters_per_second": 1.0,
+                "kilometers_per_hour": 1 / 3.6,
+                "miles_per_hour": 0.44704,
+            }
+
+        unit_conversion_mod.TemperatureConverter = TemperatureConverter  # type: ignore[attr-defined]
+        unit_conversion_mod.DistanceConverter = DistanceConverter  # type: ignore[attr-defined]
+        unit_conversion_mod.SpeedConverter = SpeedConverter  # type: ignore[attr-defined]
+        sys.modules["homeassistant.util.unit_conversion"] = unit_conversion_mod
+        util_mod.unit_conversion = unit_conversion_mod  # type: ignore[attr-defined]
 
         # homeassistant.components.recorder: backs statistics.py similarly.
         recorder_pkg_mod = DynamicModule(
@@ -842,7 +1068,7 @@ def _setup_mock_environment() -> None:
     if "rivian" not in sys.modules:
         rivian_mod = DynamicModule("rivian", is_package=True)
         rivian_mod.Rivian = SubscriptableMock  # type: ignore[attr-defined]
-        rivian_mod.VehicleCommand = SubscriptableMock  # type: ignore[attr-defined]
+        rivian_mod.VehicleCommand = VehicleCommandMock  # type: ignore[attr-defined]
         exc_submod = DynamicExceptionModule("rivian.exceptions", is_package=False)
         rivian_mod.exceptions = exc_submod  # type: ignore[attr-defined]
         sys.modules["rivian"] = rivian_mod
@@ -862,6 +1088,11 @@ def _setup_mock_environment() -> None:
         parallax_submod.decode_parallax_message = MagicMock(return_value=None)  # type: ignore[attr-defined]
         rivian_mod.parallax = parallax_submod  # type: ignore[attr-defined]
         sys.modules["rivian.parallax"] = parallax_submod
+
+        # button.py imports the BLE pairing helpers
+        ble_submod = DynamicModule("rivian.ble", is_package=False)
+        rivian_mod.ble = ble_submod  # type: ignore[attr-defined]
+        sys.modules["rivian.ble"] = ble_submod
 
 
 _setup_mock_environment()
