@@ -16,7 +16,11 @@ from rivian import Rivian
 import voluptuous as vol
 
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import EVENT_HOMEASSISTANT_FINAL_WRITE, Platform
+from homeassistant.const import (
+    EVENT_HOMEASSISTANT_FINAL_WRITE,
+    EVENT_HOMEASSISTANT_STARTED,
+    Platform,
+)
 from homeassistant.core import HomeAssistant, ServiceCall, callback
 from homeassistant.exceptions import (
     ConfigEntryNotReady,
@@ -32,6 +36,7 @@ from homeassistant.helpers.issue_registry import (
     async_delete_issue,
 )
 from homeassistant.helpers.service import async_register_admin_service
+from homeassistant.helpers.storage import Store
 from homeassistant.helpers.typing import ConfigType
 from homeassistant.util import dt as dt_util
 
@@ -46,6 +51,7 @@ from .const import (
     CONF_TRACK_RETENTION_DAYS,
     CONF_VEHICLE_CONTROL,
     CONF_WEATHER_LOOKUPS,
+    DASHBOARD_SCHEMA_VERSION,
     DEFAULT_ANALYTICS_RETENTION_DAYS,
     DEFAULT_DRIVE_ANALYTICS,
     DEFAULT_TRACK_FULL_DETAIL_DAYS,
@@ -70,6 +76,12 @@ from .coordinator import (
     is_precondition_schedule,
 )
 from .cover import COVERS
+from .dashboard_generator import (
+    DEFAULT_ICON,
+    DEFAULT_TITLE,
+    DEFAULT_URL_PATH,
+    async_create_efficiency_dashboard,
+)
 from .drive_storage import (
     ANALYTICS_BACKGROUND_TASKS_KEY,
     ANALYTICS_TASKS_KEY,
@@ -79,7 +91,11 @@ from .drive_storage import (
     async_wait_for_analytics_tasks,
 )
 from .drive_tracker import DriveEvent, DriveTracker
-from .frontend import async_register_cards
+from .frontend import (
+    async_load_analytics_cards,
+    async_register_cards,
+    async_unload_analytics_cards,
+)
 from .helpers import (
     KEY_UNPAIRED,
     async_remove_unprovided_entities,
@@ -91,6 +107,7 @@ from .helpers import (
     redact_vin,
 )
 from .history_backfill import async_backfill_from_recorder
+from .image import async_apply_vehicle_picture
 from .lock import LOCKS
 from .number import NUMBERS
 from .pairing import (
@@ -103,16 +120,20 @@ from .select import SELECTS
 from .services import async_setup_services
 from .statistics import STATISTICS_REWRITE_LOCKS_KEY, async_rewrite_statistics
 from .switch import SWITCHES
+from .vehicle_picture import async_picture_from_url
 from .weather import OpenMeteoWeatherClient
 from .websocket_api import async_register_websocket_api
 
 SERVICE_BACKFILL_DRIVE_HISTORY = "backfill_drive_history"
+SERVICE_CREATE_EFFICIENCY_DASHBOARD = "create_efficiency_dashboard"
+SERVICE_SET_VEHICLE_PICTURE = "set_vehicle_picture"
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 
 # Instance-wide state stored directly under hass.data[DOMAIN]; each config
 # entry's own data lives in entry.runtime_data.
 _ANALYTICS_DB_LOCK_KEY: Final = "_analytics_db_lock"
 _FINAL_WRITE_UNSUB_KEY: Final = "_analytics_final_write_unsub"
+_DASHBOARD_AUTOCREATE_KEY: Final = "_dashboard_autocreate_claimed"
 # How long closing the database (last unload, removal, final write) waits for
 # the must-finish analytics tasks; background ones are cancelled first
 CLOSE_TASK_TIMEOUT_SECONDS: Final = 30
@@ -132,6 +153,21 @@ BACKFILL_SERVICE_SCHEMA = vol.Schema(
         vol.Optional("days"): vol.Coerce(int),
         vol.Optional("dry_run", default=True): cv.boolean,
         vol.Optional("tracks", default=True): cv.boolean,
+    }
+)
+
+CREATE_DASHBOARD_SERVICE_SCHEMA = vol.Schema(
+    {
+        vol.Optional("title", default=DEFAULT_TITLE): cv.string,
+        vol.Optional("icon", default=DEFAULT_ICON): cv.string,
+        vol.Optional("url_path", default=DEFAULT_URL_PATH): cv.string,
+    }
+)
+
+SET_VEHICLE_PICTURE_SERVICE_SCHEMA = vol.Schema(
+    {
+        vol.Optional("vin"): cv.string,
+        vol.Required("url"): cv.url,
     }
 )
 
@@ -268,6 +304,145 @@ def _async_check_analytics_db_issues(
         _LOGGER.debug("Could not update analytics DB repair issues: %s", err)
 
 
+async def _async_check_dashboard_staleness(hass: HomeAssistant) -> None:
+    """Raise a repair issue if a dashboard this integration generated is outdated.
+
+    Best-effort and defensive: any failure here is logged and swallowed, and
+    must never fail integration setup.
+    """
+    try:
+        dashboards_store: Store[Any] = Store(hass, 1, "lovelace_dashboards")
+        dashboards_data = await dashboards_store.async_load()
+        # The default Overview dashboard isn't listed in lovelace_dashboards
+        store_keys = ["lovelace"] + [
+            f"lovelace.{item['id']}"
+            for item in (dashboards_data or {}).get("items", [])
+            if item.get("id")
+        ]
+        stale_found = False
+        for key in store_keys:
+            config_store: Store[Any] = Store(hass, 1, key)
+            config_data = await config_store.async_load()
+            if not config_data:
+                continue
+            dashboard_config = config_data.get("config", {})
+            # Only dashboards this integration generated carry a schema_version
+            schema_version = dashboard_config.get("schema_version")
+            if (
+                isinstance(schema_version, int)
+                and schema_version < DASHBOARD_SCHEMA_VERSION
+            ):
+                stale_found = True
+                break
+
+        if stale_found:
+            async_create_issue(
+                hass,
+                DOMAIN,
+                "dashboard_schema_stale",
+                is_fixable=False,
+                is_persistent=True,
+                severity=IssueSeverity.WARNING,
+                translation_key="dashboard_schema_stale",
+            )
+        else:
+            async_delete_issue(hass, DOMAIN, "dashboard_schema_stale")
+    except Exception as err:  # noqa: BLE001 - dashboard check must never break setup
+        _LOGGER.debug("Dashboard staleness check failed (non-fatal): %s", err)
+
+
+# Persisted once-per-instance flag for the first-setup dashboard. A small HA
+# Store rather than the analytics DB's meta table: no executor round trip, and
+# it stays independent of the database's lifecycle (a wiped or rebuilt
+# analytics DB must not bring back a dashboard the user deleted).
+_DASHBOARD_AUTOCREATE_STORE: Final = "rivian_dashboard_autocreate"
+
+
+def _lovelace_is_yaml_mode(hass: HomeAssistant) -> bool:
+    """Return True when the Lovelace UI is configured in YAML mode."""
+    lovelace = hass.data.get("lovelace")
+    mode = getattr(lovelace, "mode", None)
+    if mode is None and isinstance(lovelace, dict):
+        mode = lovelace.get("mode")
+    return mode == "yaml"
+
+
+async def _async_dashboard_exists(hass: HomeAssistant, url_path: str) -> bool:
+    """Return True if a Lovelace dashboard with ``url_path`` is registered."""
+    dashboards = getattr(hass.data.get("lovelace"), "dashboards", None)
+    if isinstance(dashboards, dict) and url_path in dashboards:
+        return True
+    data = await Store(hass, 1, "lovelace_dashboards").async_load()
+    return any(
+        item.get("url_path") == url_path for item in (data or {}).get("items", [])
+    )
+
+
+async def _async_auto_create_dashboard(hass: HomeAssistant) -> None:
+    """Create the Rivian dashboard once per HA instance, on first setup.
+
+    Skips when the persisted flag is already set. The flag is also set when the
+    dashboard already exists (so deleting it later is never undone) and in YAML
+    mode, where a notification explains how to add it. Never raises.
+    """
+    try:
+        store: Store[Any] = Store(hass, 1, _DASHBOARD_AUTOCREATE_STORE)
+        if (await store.async_load() or {}).get("created"):
+            return
+
+        if _lovelace_is_yaml_mode(hass):
+            from homeassistant.components import persistent_notification
+
+            persistent_notification.async_create(
+                hass,
+                "Lovelace is in YAML mode, so the Rivian dashboard could not be "
+                "created automatically. After switching Lovelace to storage "
+                "mode, run **Developer tools > Actions > Create Rivian "
+                "dashboard** (`rivian.create_efficiency_dashboard`), or see the "
+                "integration's documentation to add the views by hand.",
+                title="Rivian dashboard",
+                notification_id="rivian_dashboard_yaml_mode",
+            )
+        elif not await _async_dashboard_exists(hass, DEFAULT_URL_PATH):
+            await async_create_efficiency_dashboard(
+                hass=hass,
+                title=DEFAULT_TITLE,
+                icon=DEFAULT_ICON,
+                url_path=DEFAULT_URL_PATH,
+            )
+            _LOGGER.info("Created the Rivian dashboard on first setup")
+        await store.async_save({"created": True})
+    except Exception as err:  # noqa: BLE001 - must never break setup
+        _LOGGER.warning(
+            "Could not create the Rivian dashboard automatically (run the "
+            "rivian.create_efficiency_dashboard action to create it): %s",
+            err,
+        )
+
+
+def _schedule_dashboard_autocreate(hass: HomeAssistant) -> None:
+    """Start the first-setup dashboard task once per instance, without blocking."""
+    domain_data = hass.data.setdefault(DOMAIN, {})
+    if domain_data.get(_DASHBOARD_AUTOCREATE_KEY):
+        return
+    domain_data[_DASHBOARD_AUTOCREATE_KEY] = True
+
+    # @callback: HA runs a plain (non-callback) listener in a worker thread,
+    # where creating a task fails ("Task was destroyed but it is pending").
+    @callback
+    def _start(_event: Any = None) -> None:
+        hass.async_create_background_task(
+            _async_auto_create_dashboard(hass), "rivian_dashboard_autocreate"
+        )
+
+    # Waits for HA to finish starting when it hasn't yet, so Lovelace and the
+    # entity registry are fully populated.
+    if getattr(hass, "is_running", False):
+        _start()
+    else:
+        hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STARTED, _start)
+
+
 def _drive_hour_start_ts(drive: Any) -> float | None:
     """Return the POSIX start of the hour a drive started in, or None."""
     start = dt_util.parse_datetime(drive.start_time or "")
@@ -284,7 +459,7 @@ def _make_drive_complete_listener(
     """Build a DriveTracker listener that reacts to a finished drive.
 
     On ``DriveEvent.DRIVE_COMPLETE`` it fires the ``rivian_analytics_updated``
-    bus event (so frontend subscribers refetch) and schedules a long-term
+    bus event (so the dashboard cards refetch) and schedules a long-term
     statistics rewrite from the drive's hour as a background task, which
     re-sums every drive in that hour (an earlier drive in the same hour stays
     in the totals and the hour's means). The listener itself is
@@ -423,7 +598,88 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
         await async_register_cards(hass)
     except Exception:  # the vehicles still set up without the dashboard cards
         _LOGGER.exception("Couldn't load the Rivian dashboard cards")
+    # Admin only: it makes Home Assistant fetch an arbitrary URL.
+    async_register_admin_service(
+        hass,
+        DOMAIN,
+        SERVICE_SET_VEHICLE_PICTURE,
+        _tracked_service(hass, _async_handle_set_vehicle_picture),
+        schema=SET_VEHICLE_PICTURE_SERVICE_SCHEMA,
+    )
+    async_register_admin_service(
+        hass,
+        DOMAIN,
+        SERVICE_CREATE_EFFICIENCY_DASHBOARD,
+        _tracked_service(hass, _async_handle_create_dashboard),
+        schema=CREATE_DASHBOARD_SERVICE_SCHEMA,
+    )
     return True
+
+
+def _analytics_stores(hass: HomeAssistant, vin: str | None = None) -> list[DriveStore]:
+    """Return the drive stores of every loaded entry (one VIN's, with ``vin``).
+
+    Raises ServiceValidationError when drive analytics isn't running for any
+    vehicle, or for that VIN.
+    """
+    stores = [
+        store
+        for entry in hass.config_entries.async_loaded_entries(DOMAIN)
+        for store in entry.runtime_data.drive_stores.values()
+    ]
+    if vin:
+        stores = [store for store in stores if store.vin == vin]
+        if not stores:
+            raise ServiceValidationError(
+                f"No Rivian vehicle with drive analytics turned on has VIN {vin}"
+            )
+    elif not stores:
+        raise ServiceValidationError(
+            "Drive analytics isn't turned on for any Rivian vehicle"
+        )
+    return stores
+
+
+async def _async_handle_set_vehicle_picture(
+    hass: HomeAssistant, call: ServiceCall
+) -> None:
+    """Download a picture from a URL once and keep it as the vehicle's picture."""
+    stores = _analytics_stores(hass, call.data.get("vin"))
+    if len(stores) > 1:
+        raise ServiceValidationError(
+            "Several Rivian vehicles are set up; say which one with `vin`"
+        )
+    store = stores[0]
+    entry = next(
+        entry
+        for entry in hass.config_entries.async_loaded_entries(DOMAIN)
+        if store in entry.runtime_data.drive_stores.values()
+    )
+    try:
+        picture = await async_picture_from_url(hass, call.data["url"])
+    except ValueError as err:
+        raise HomeAssistantError(str(err)) from err
+    await store.async_save_vehicle_picture(picture)
+    async_apply_vehicle_picture(hass, entry, store.vin, picture)
+
+
+async def _async_handle_create_dashboard(
+    hass: HomeAssistant, call: ServiceCall
+) -> None:
+    """Create or update the Rivian dashboard."""
+    _analytics_stores(hass)
+    await async_create_efficiency_dashboard(
+        hass=hass,
+        title=call.data.get("title", DEFAULT_TITLE),
+        icon=call.data.get("icon", DEFAULT_ICON),
+        url_path=call.data.get("url_path", DEFAULT_URL_PATH),
+    )
+    # The dashboard was just (re)generated on the latest schema: clear the
+    # staleness repair immediately instead of leaving it until next restart.
+    try:
+        await _async_check_dashboard_staleness(hass)
+    except Exception as err:  # noqa: BLE001 - must never fail the service call
+        _LOGGER.debug("Dashboard staleness check raised unexpectedly: %s", err)
 
 
 def _analytics_trackers(hass: HomeAssistant) -> dict[str, DriveTracker]:
@@ -625,6 +881,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: RivianConfigEntry) -> bo
     try:
         if drive_trackers:
             async_register_websocket_api(hass)
+            await async_load_analytics_cards(hass)
         await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     except BaseException:
         # Trackers aren't unloaded by HA on a failed setup. The shared database
@@ -637,6 +894,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: RivianConfigEntry) -> bo
                     "Error stopping drive tracker %s", redact_vin(tracker.vin)
                 )
         raise
+    if drive_trackers:
+        _schedule_dashboard_autocreate(hass)
 
     # remove the controls of vehicles without Home Assistant's paired key
     for vehicle_id, vehicle in vehicles.items():
@@ -668,6 +927,12 @@ async def async_setup_entry(hass: HomeAssistant, entry: RivianConfigEntry) -> bo
                 hass, _run_retention_prune, RETENTION_PRUNE_INTERVAL
             )
         )
+
+    if drive_trackers:
+        try:
+            await _async_check_dashboard_staleness(hass)
+        except Exception as err:  # noqa: BLE001 - must never fail setup
+            _LOGGER.debug("Dashboard staleness check raised unexpectedly: %s", err)
 
     return True
 
@@ -900,10 +1165,13 @@ async def async_unload_entry(hass: HomeAssistant, entry: RivianConfigEntry) -> b
         # No other loaded entry: this is the last one out, so tear down the
         # shared, instance-wide state (the websocket API flag and the
         # AnalyticsDatabase connection itself).
+
         domain_data = hass.data.get(DOMAIN, {})
         db: AnalyticsDatabase | None = domain_data.pop(ATTR_ANALYTICS_DB, None)
         domain_data.pop(_ANALYTICS_DB_LOCK_KEY, None)
+        domain_data.pop(_DASHBOARD_AUTOCREATE_KEY, None)
         domain_data.pop("_ws_api_registered", None)
+        async_unload_analytics_cards(hass)
         _remove_final_write_listener(hass)
         if db is not None:
             await _async_close_analytics_db(hass, db)
