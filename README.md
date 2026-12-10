@@ -381,9 +381,12 @@ type: custom:rivian-trip-card
 entity: sensor.<vehicle>_destination # the vehicle's Destination sensor
 title: Trip # optional
 vehicle: device_tracker.<vehicle>_location # optional, a different location to show
+search: true # optional, a place search
 ```
 
 The vehicle's location and next stop are found automatically from the Destination sensor's vehicle. Set `vehicle` to show a different location instead.
+
+With `search` on, a search box over the map finds places as you type, nearest drive first, with their address and driving distance and time. A chosen place shows at the bottom of the map with **Go**, which sends it to the vehicle's navigation, or **Add stop** during a trip, which adds it as the next stop. A sleeping vehicle can take up to a minute to pick up a place: the card shows the trip as it will be meanwhile, and sends the place once more if the trip hasn't changed after that. During a trip, the bottom shows the time left, the destination, its arrival time and charge, the number of stops, and **End**. It uses the [navigation actions](#navigation).
 
 ## Special Thanks
 
