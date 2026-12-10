@@ -5,6 +5,7 @@
   "categories": ["vehicles_transport.cars_evs", "energy.ev_charging"],
   "codeowners": ["@bretterer"],
   "config_flow": true,
+  "dependencies": ["http", "frontend"],
   "documentation": "https://github.com/bretterer/home-assistant-rivian",
   "integration_type": "hub",
   "iot_class": "cloud_push",
