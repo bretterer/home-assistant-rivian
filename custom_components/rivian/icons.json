@@ -549,6 +549,9 @@
         },
         "search_places": {
             "service": "mdi:map-search"
+        },
+        "plan_trip": {
+            "service": "mdi:map-clock"
         }
     }
 }

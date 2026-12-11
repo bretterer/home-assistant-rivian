@@ -842,12 +842,13 @@ async def test_trip_refused(
 
 
 @pytest.mark.parametrize(
-    "service", [services.SERVICE_SEND_TRIP, services.SERVICE_END_TRIP]
+    "service",
+    [services.SERVICE_SEND_TRIP, services.SERVICE_END_TRIP, services.SERVICE_PLAN_TRIP],
 )
 async def test_trip_actions_check_permission(
     hass: SimpleNamespace, vehicle: MagicMock, service: str
 ) -> None:
-    """A user who can't control the vehicle can't send or end its trip."""
+    """A user who can't control the vehicle can't send, end or plan its trip."""
     hass.auth.async_get_user.return_value = _user()
     handler = _handlers(hass)[service]
     call = _trip_call()
@@ -857,6 +858,7 @@ async def test_trip_actions_check_permission(
         await handler(call)
     vehicle.api.end_trip.assert_not_awaited()
     vehicle.api.send_trip_to_vehicle.assert_not_awaited()
+    vehicle.api.plan_trip.assert_not_called()
 
 
 @pytest.mark.parametrize(
@@ -1064,8 +1066,11 @@ async def test_search_places_checks_permission(
     places.api.search_places.assert_not_awaited()
 
 
-def test_search_places_returns_a_response(hass: SimpleNamespace) -> None:
-    """Search places is registered to return its results."""
+@pytest.mark.parametrize(
+    "service", [services.SERVICE_SEARCH_PLACES, services.SERVICE_PLAN_TRIP]
+)
+def test_action_returns_a_response(hass: SimpleNamespace, service: str) -> None:
+    """Searching places and planning a trip are registered to return a response."""
     registered: dict[str, Any] = {}
     hass.services = SimpleNamespace(
         async_register=lambda domain, service, handler, schema, **kwargs: (
@@ -1073,9 +1078,7 @@ def test_search_places_returns_a_response(hass: SimpleNamespace) -> None:
         )
     )
     services.async_setup_services(hass)
-    assert registered[services.SERVICE_SEARCH_PLACES] == {
-        "supports_response": services.SupportsResponse.ONLY
-    }
+    assert registered[service] == {"supports_response": services.SupportsResponse.ONLY}
 
 
 async def test_send_location_by_place(
@@ -1123,3 +1126,206 @@ async def test_send_location_refuses_place_and_destination(
         )
     assert err.value.translation_key == "place_and_destination"
     share.assert_not_awaited()
+
+
+PLAN = {
+    "status": "OK",
+    "plans": [
+        {
+            "summary": {
+                "totalChargeDurationSeconds": 2418,
+                "totalDriveDurationSeconds": 19375,
+                "totalDriveDistanceMeters": 525565,
+                "totalTripDurationSeconds": 22016,
+                "arrivalSOCPercent": 20,
+            },
+            "waypoints": [
+                {
+                    "latitude": 40.1,
+                    "longitude": -92.5,
+                    "charger": None,
+                    "arrivalSOCPercent": 64.2,
+                    "departureSOCPercent": 64.2,
+                },
+                {
+                    "latitude": 39.6,
+                    "longitude": -93.4,
+                    "charger": {"name": "Charger", "chargeDurationSeconds": 2418},
+                    "arrivalSOCPercent": 28.7,
+                    "departureSOCPercent": 87.2,
+                },
+            ],
+        }
+    ],
+}
+
+
+@pytest.fixture
+def planner(vehicle: MagicMock) -> MagicMock:
+    """A vehicle at 64.2% whose trips the planner can plan."""
+    vehicle.get = MagicMock(return_value=64.2)
+    vehicle.api.plan_trip = AsyncMock(return_value=PLAN)
+    return vehicle
+
+
+async def test_plan_trip(hass: SimpleNamespace, planner: MagicMock) -> None:
+    """A trip is planned from the vehicle's location and battery level."""
+    plan = _handlers(hass)[services.SERVICE_PLAN_TRIP]
+
+    assert await plan(_trip_call()) == {
+        "status": "OK",
+        "drive_distance": 525565,
+        "drive_duration": 19375,
+        "charge_duration": 2418,
+        "total_duration": 22016,
+        "arrival_charge": 20,
+        "waypoints": [
+            {
+                "location": {"latitude": 40.1, "longitude": -92.5},
+                "charger": None,
+                "charge_duration": None,
+                "arrival_charge": 64.2,
+                "departure_charge": 64.2,
+            },
+            {
+                "location": {"latitude": 39.6, "longitude": -93.4},
+                "charger": "Charger",
+                "charge_duration": 2418,
+                "arrival_charge": 28.7,
+                "departure_charge": 87.2,
+            },
+        ],
+    }
+    planner.api.plan_trip.assert_awaited_once_with(
+        "vehicle", (40.1, -92.5), [(39.05, -94.48)], 30, 64.2
+    )
+
+
+async def test_plan_trip_from_a_location_and_charge(
+    hass: SimpleNamespace, planner: MagicMock
+) -> None:
+    """A location and a starting charge replace the vehicle's; a stop defaults to home."""
+    hass.config = SimpleNamespace(latitude=38.9, longitude=-94.6)
+    plan = _handlers(hass)[services.SERVICE_PLAN_TRIP]
+
+    await plan(
+        _trip_call(
+            stops=[{}],
+            location={"latitude": 1.0, "longitude": 2.0},
+            starting_charge=0.0,
+        )
+    )
+    planner.api.plan_trip.assert_awaited_once_with(
+        "vehicle", (1.0, 2.0), [(38.9, -94.6)], 30, 0.0
+    )
+
+
+async def test_plan_trip_without_a_route(
+    hass: SimpleNamespace, planner: MagicMock
+) -> None:
+    """No route is an answer, with the planner's status and nothing planned."""
+    planner.api.plan_trip.return_value = {"status": "NO_ROUTE_FOUND", "plans": []}
+    plan = _handlers(hass)[services.SERVICE_PLAN_TRIP]
+
+    assert await plan(_trip_call()) == {
+        "status": "NO_ROUTE_FOUND",
+        "drive_distance": None,
+        "drive_duration": None,
+        "charge_duration": None,
+        "total_duration": None,
+        "arrival_charge": None,
+        "waypoints": [],
+    }
+
+
+async def test_plan_trip_returns_the_first_plan(
+    hass: SimpleNamespace, planner: MagicMock
+) -> None:
+    """Of the planner's alternatives the first is returned, whatever the status."""
+    slower = {"summary": {"totalTripDurationSeconds": 31490}, "waypoints": []}
+    planner.api.plan_trip.return_value = {
+        "status": "FAILED_TO_ARRIVE_ABOVE_TARGET",
+        "plans": [*PLAN["plans"], slower],
+    }
+    plan = _handlers(hass)[services.SERVICE_PLAN_TRIP]
+
+    answer = await plan(_trip_call())
+    assert answer["status"] == "FAILED_TO_ARRIVE_ABOVE_TARGET"
+    assert answer["total_duration"] == 22016
+    assert len(answer["waypoints"]) == 2
+
+
+async def test_plan_trip_without_battery_level(
+    monkeypatch: pytest.MonkeyPatch, hass: SimpleNamespace, planner: MagicMock
+) -> None:
+    """Without the battery level or a starting charge, nothing is planned."""
+    monkeypatch.setattr(services, "HomeAssistantError", _TranslatedError)
+    planner.get.return_value = None
+    plan = _handlers(hass)[services.SERVICE_PLAN_TRIP]
+
+    with pytest.raises(_TranslatedError) as err:
+        await plan(_trip_call())
+    assert err.value.translation_key == "charge_unknown"
+    planner.api.plan_trip.assert_not_awaited()
+
+    # a starting charge of 0 is one
+    await plan(_trip_call(starting_charge=0.0))
+    planner.api.plan_trip.assert_awaited_once()
+
+
+async def test_plan_trip_without_position(
+    monkeypatch: pytest.MonkeyPatch, hass: SimpleNamespace, planner: MagicMock
+) -> None:
+    """Without the vehicle's location or one given, nothing is planned."""
+    monkeypatch.setattr(services, "HomeAssistantError", _TranslatedError)
+    planner.data = {}
+    plan = _handlers(hass)[services.SERVICE_PLAN_TRIP]
+
+    with pytest.raises(_TranslatedError) as err:
+        await plan(_trip_call())
+    assert err.value.translation_key == "location_unknown"
+    planner.api.plan_trip.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    ("failure", "error"),
+    [
+        (services.RivianApiException("rate limited"), "rate limited"),
+        (ValueError("not JSON"), "ValueError"),
+        # the client's answer to a response that isn't a plan
+        (None, "no answer"),
+    ],
+)
+async def test_plan_trip_failure(
+    monkeypatch: pytest.MonkeyPatch,
+    hass: SimpleNamespace,
+    planner: MagicMock,
+    failure: Exception | None,
+    error: str,
+) -> None:
+    """An API error, an unreadable response or an empty answer fails the action."""
+    monkeypatch.setattr(services, "HomeAssistantError", _TranslatedError)
+    planner.api.plan_trip.return_value = {}
+    planner.api.plan_trip.side_effect = failure
+    plan = _handlers(hass)[services.SERVICE_PLAN_TRIP]
+
+    with pytest.raises(_TranslatedError) as err:
+        await plan(_trip_call())
+    assert err.value.translation_key == "plan_failed"
+    assert err.value.translation_placeholders == {"error": error}
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        {"stops": []},
+        {"starting_charge": 101},
+        {"arrival_range": -1},
+    ],
+)
+def test_plan_trip_schema_rejects(hass: SimpleNamespace, data: dict[str, Any]) -> None:
+    """A trip needs a stop, and charges are percentages."""
+    schema = _register(hass)[1][services.SERVICE_PLAN_TRIP]
+
+    with pytest.raises(vol.Invalid):
+        schema({services.ATTR_DEVICE_ID: DEVICE_ID, "stops": STOPS} | data)
