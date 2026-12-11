@@ -66,12 +66,14 @@ ATTR_FRONT_DEFROST: Final = "front_defrost"
 ATTR_LEAD_TIME: Final = "lead_time"
 ATTR_OVERRIDE_CHARGE_SCHEDULE: Final = "override_charge_schedule"
 ATTR_SCHEDULE_ID: Final = "schedule_id"
+ATTR_STARTING_CHARGE: Final = "starting_charge"
 ATTR_ARRIVAL_RANGE: Final = "arrival_range"
 ATTR_STOPS: Final = "stops"
 
 SERVICE_CREATE_DEPARTURE_SCHEDULE: Final = "create_departure_schedule"
 SERVICE_UPDATE_DEPARTURE_SCHEDULE: Final = "update_departure_schedule"
 SERVICE_DELETE_DEPARTURE_SCHEDULE: Final = "delete_departure_schedule"
+SERVICE_PLAN_TRIP: Final = "plan_trip"
 SERVICE_PRECONDITION_CABIN: Final = "precondition_cabin"
 SERVICE_SEARCH_PLACES: Final = "search_places"
 SERVICE_SEND_LOCATION: Final = "send_location"
@@ -200,6 +202,12 @@ STOP_SCHEMA: Final = vol.Schema(
         # "Stop 1" and so on when left out or empty, as Rivian keeps no name then
         vol.Optional(ATTR_NAME): cv.string,
         vol.Optional(ATTR_LOCATION): LOCATION_SCHEMA,
+        # so a search result can be a stop as it is; any other key is still refused.
+        # The place ID is kept only to refuse a place without its location
+        vol.Optional("place_id"): object,
+        vol.Remove("address"): object,
+        vol.Remove("drive_distance"): object,
+        vol.Remove("drive_duration"): object,
     }
 )
 SEND_TRIP_SCHEMA: Final = vol.Schema(
@@ -210,6 +218,16 @@ SEND_TRIP_SCHEMA: Final = vol.Schema(
         ),
         vol.Optional(ATTR_ARRIVAL_RANGE, default=20): vol.All(
             vol.Coerce(int), vol.Range(min=0, max=100)
+        ),
+    }
+)
+PLAN_TRIP_SCHEMA: Final = SEND_TRIP_SCHEMA.extend(
+    {
+        # the vehicle's location when left out
+        vol.Optional(ATTR_LOCATION): LOCATION_SCHEMA,
+        # the vehicle's battery level when left out
+        vol.Optional(ATTR_STARTING_CHARGE): vol.All(
+            vol.Coerce(float), vol.Range(min=0, max=100)
         ),
     }
 )
@@ -299,6 +317,18 @@ def _coordinates(
     if location is None:
         return hass.config.latitude, hass.config.longitude
     return location[ATTR_LATITUDE], location[ATTR_LONGITUDE]
+
+
+def _stop_coordinates(hass: HomeAssistant, stop: dict[str, Any]) -> tuple[float, float]:
+    """Return a trip stop's latitude and longitude, by default Home Assistant's home.
+
+    A place without its location is refused rather than planned to home.
+    """
+    if "place_id" in stop and ATTR_LOCATION not in stop:
+        raise ServiceValidationError(
+            translation_domain=DOMAIN, translation_key="place_without_location"
+        )
+    return _coordinates(hass, stop.get(ATTR_LOCATION))
 
 
 def _user_id(coordinator: VehicleCoordinator) -> str:
@@ -545,6 +575,75 @@ def async_setup_services(hass: HomeAssistant) -> None:
             )
         return {"predictions": [], "results": results}
 
+    async def plan_trip(call: ServiceCall) -> ServiceResponse:
+        """Plan a trip with Rivian's planner, without sending it to the vehicle."""
+        coordinator = await _async_get_controlled_vehicle(hass, call)
+        if point := call.data.get(ATTR_LOCATION):
+            origin = _coordinates(hass, point)
+        else:
+            origin = _position(coordinator)
+        starting_charge = call.data.get(
+            ATTR_STARTING_CHARGE, coordinator.get("batteryLevel")
+        )
+        stops = [_stop_coordinates(hass, stop) for stop in call.data[ATTR_STOPS]]
+        if starting_charge is None:
+            # the planner would assume a full battery
+            raise HomeAssistantError(
+                translation_domain=DOMAIN, translation_key="charge_unknown"
+            )
+        try:
+            answer = await coordinator.api.plan_trip(
+                coordinator.vehicle_id,
+                origin,
+                stops,
+                call.data[ATTR_ARRIVAL_RANGE],
+                starting_charge,
+            )
+        except (ClientError, ValueError, AttributeError) as err:
+            # Such as an error page or empty body, which the client fails on reading
+            raise HomeAssistantError(
+                translation_domain=DOMAIN,
+                translation_key="plan_failed",
+                translation_placeholders={"error": type(err).__name__},
+            ) from err
+        except RivianApiException as err:
+            raise HomeAssistantError(
+                translation_domain=DOMAIN,
+                translation_key="plan_failed",
+                translation_placeholders={"error": str(err)},
+            ) from err
+        if not (status := answer.get("status")):
+            raise HomeAssistantError(
+                translation_domain=DOMAIN,
+                translation_key="plan_failed",
+                translation_placeholders={"error": "no answer"},
+            )
+        # the first plan, as the planner can give alternatives; none without a route
+        plan = next(iter(answer.get("plans") or []), {})
+        summary = plan.get("summary") or {}
+        return {
+            "status": status,
+            "drive_distance": summary.get("totalDriveDistanceMeters"),
+            "drive_duration": summary.get("totalDriveDurationSeconds"),
+            "charge_duration": summary.get("totalChargeDurationSeconds"),
+            "total_duration": summary.get("totalTripDurationSeconds"),
+            "arrival_charge": summary.get("arrivalSOCPercent"),
+            "waypoints": [
+                {
+                    "location": {
+                        "latitude": waypoint.get("latitude"),
+                        "longitude": waypoint.get("longitude"),
+                    },
+                    # set on the charging stops the planner added
+                    "charger": (charger := waypoint.get("charger") or {}).get("name"),
+                    "charge_duration": charger.get("chargeDurationSeconds"),
+                    "arrival_charge": waypoint.get("arrivalSOCPercent"),
+                    "departure_charge": waypoint.get("departureSOCPercent"),
+                }
+                for waypoint in plan.get("waypoints") or []
+            ],
+        }
+
     async def send_trip(call: ServiceCall) -> None:
         """Send stops to the vehicle, which plans the route and charging stops."""
         coordinator = await _async_get_controlled_vehicle(hass, call)
@@ -553,7 +652,7 @@ def async_setup_services(hass: HomeAssistant) -> None:
         stops = [
             (
                 stop.get(ATTR_NAME) or f"Stop {number}",
-                *_coordinates(hass, stop.get(ATTR_LOCATION)),
+                *_stop_coordinates(hass, stop),
             )
             for number, stop in enumerate(call.data[ATTR_STOPS], 1)
         ]
@@ -639,5 +738,12 @@ def async_setup_services(hass: HomeAssistant) -> None:
         SERVICE_SEARCH_PLACES,
         search_places,
         schema=SEARCH_PLACES_SCHEMA,
+        supports_response=SupportsResponse.ONLY,
+    )
+    hass.services.async_register(
+        DOMAIN,
+        SERVICE_PLAN_TRIP,
+        plan_trip,
+        schema=PLAN_TRIP_SCHEMA,
         supports_response=SupportsResponse.ONLY,
     )
