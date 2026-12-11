@@ -202,6 +202,11 @@ STOP_SCHEMA: Final = vol.Schema(
         # "Stop 1" and so on when left out or empty, as Rivian keeps no name then
         vol.Optional(ATTR_NAME): cv.string,
         vol.Optional(ATTR_LOCATION): LOCATION_SCHEMA,
+        # so a search result can be a stop as it is; any other key is still refused
+        vol.Remove("place_id"): object,
+        vol.Remove("address"): object,
+        vol.Remove("drive_distance"): object,
+        vol.Remove("drive_duration"): object,
     }
 )
 SEND_TRIP_SCHEMA: Final = vol.Schema(

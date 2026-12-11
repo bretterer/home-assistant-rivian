@@ -1620,7 +1620,7 @@
         },
         "stops": {
           "name": "Stops",
-          "description": "The stops in order, each with a name (\"Stop 1\" and so on if left out) and a location (Home Assistant's home location if left out)."
+          "description": "The stops in order, each with a name (\"Stop 1\" and so on if left out) and a location (Home Assistant's home location if left out). A Search places result can be a stop as it is."
         },
         "arrival_range": {
           "name": "Preferred arrival range",
@@ -1674,7 +1674,7 @@
         },
         "stops": {
           "name": "Stops",
-          "description": "The stops in order, each with a location (Home Assistant's home location if left out)."
+          "description": "The stops in order, each with a location (Home Assistant's home location if left out). A Search places result can be a stop as it is."
         },
         "arrival_range": {
           "name": "Preferred arrival range",
