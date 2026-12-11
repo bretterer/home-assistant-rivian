@@ -202,8 +202,9 @@ STOP_SCHEMA: Final = vol.Schema(
         # "Stop 1" and so on when left out or empty, as Rivian keeps no name then
         vol.Optional(ATTR_NAME): cv.string,
         vol.Optional(ATTR_LOCATION): LOCATION_SCHEMA,
-        # so a search result can be a stop as it is; any other key is still refused
-        vol.Remove("place_id"): object,
+        # so a search result can be a stop as it is; any other key is still refused.
+        # The place ID is kept only to refuse a place without its location
+        vol.Optional("place_id"): object,
         vol.Remove("address"): object,
         vol.Remove("drive_distance"): object,
         vol.Remove("drive_duration"): object,
@@ -316,6 +317,18 @@ def _coordinates(
     if location is None:
         return hass.config.latitude, hass.config.longitude
     return location[ATTR_LATITUDE], location[ATTR_LONGITUDE]
+
+
+def _stop_coordinates(hass: HomeAssistant, stop: dict[str, Any]) -> tuple[float, float]:
+    """Return a trip stop's latitude and longitude, by default Home Assistant's home.
+
+    A place without its location is refused rather than planned to home.
+    """
+    if "place_id" in stop and ATTR_LOCATION not in stop:
+        raise ServiceValidationError(
+            translation_domain=DOMAIN, translation_key="place_without_location"
+        )
+    return _coordinates(hass, stop.get(ATTR_LOCATION))
 
 
 def _user_id(coordinator: VehicleCoordinator) -> str:
@@ -572,6 +585,7 @@ def async_setup_services(hass: HomeAssistant) -> None:
         starting_charge = call.data.get(
             ATTR_STARTING_CHARGE, coordinator.get("batteryLevel")
         )
+        stops = [_stop_coordinates(hass, stop) for stop in call.data[ATTR_STOPS]]
         if starting_charge is None:
             # the planner would assume a full battery
             raise HomeAssistantError(
@@ -581,10 +595,7 @@ def async_setup_services(hass: HomeAssistant) -> None:
             answer = await coordinator.api.plan_trip(
                 coordinator.vehicle_id,
                 origin,
-                [
-                    _coordinates(hass, stop.get(ATTR_LOCATION))
-                    for stop in call.data[ATTR_STOPS]
-                ],
+                stops,
                 call.data[ATTR_ARRIVAL_RANGE],
                 starting_charge,
             )
@@ -641,7 +652,7 @@ def async_setup_services(hass: HomeAssistant) -> None:
         stops = [
             (
                 stop.get(ATTR_NAME) or f"Stop {number}",
-                *_coordinates(hass, stop.get(ATTR_LOCATION)),
+                *_stop_coordinates(hass, stop),
             )
             for number, stop in enumerate(call.data[ATTR_STOPS], 1)
         ]

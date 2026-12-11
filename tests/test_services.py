@@ -1350,7 +1350,48 @@ def test_trip_schema_takes_a_whole_search_result(
 
     data = schema({services.ATTR_DEVICE_ID: DEVICE_ID, "stops": [result]})
     assert data["stops"] == [
-        {"name": "REI", "location": {"latitude": 39.05, "longitude": -94.48}}
+        {
+            "place_id": "p",
+            "name": "REI",
+            "location": {"latitude": 39.05, "longitude": -94.48},
+        }
+    ]
+
+
+@pytest.mark.parametrize(
+    "service", [services.SERVICE_SEND_TRIP, services.SERVICE_PLAN_TRIP]
+)
+async def test_trip_refuses_a_place_without_its_location(
+    monkeypatch: pytest.MonkeyPatch,
+    hass: SimpleNamespace,
+    planner: MagicMock,
+    service: str,
+) -> None:
+    """A place without its location is refused, rather than planned or sent home.
+
+    send_trip refuses it before ending the trip the vehicle is navigating.
+    """
+    monkeypatch.setattr(services, "ServiceValidationError", _TranslatedError)
+    action = _handlers(hass)[service]
+
+    with pytest.raises(_TranslatedError) as err:
+        await action(_trip_call(stops=[*STOPS, {"place_id": "p", "name": "REI"}]))
+    assert err.value.translation_key == "place_without_location"
+    planner.api.end_trip.assert_not_awaited()
+    planner.api.send_trip_to_vehicle.assert_not_awaited()
+    planner.api.plan_trip.assert_not_awaited()
+
+
+async def test_trip_place_with_its_location(
+    hass: SimpleNamespace, planner: MagicMock
+) -> None:
+    """A whole search result is sent to its location, named by the place."""
+    send = _handlers(hass)[services.SERVICE_SEND_TRIP]
+    result = {"place_id": "p", "name": "REI", "location": STOPS[0]["location"]}
+
+    await send(_trip_call(stops=[result]))
+    assert planner.api.send_trip_to_vehicle.await_args.args[2] == [
+        ("REI", 39.05, -94.48)
     ]
 
 
