@@ -1663,6 +1663,32 @@
           "description": "Return suggested search texts for partial text, for type-ahead, instead of places."
         }
       }
+    },
+    "plan_trip": {
+      "name": "Plan trip",
+      "description": "Plans a trip with Rivian's trip planner, without sending it to the vehicle, and returns the drive and charging time, the distance, the charge on arrival and the stops, with the charging stops the planner added. The status returned is OK, NO_ROUTE_FOUND, which comes with no plan, or FAILED_TO_ARRIVE_ABOVE_TARGET, which comes with a plan that falls short of the charge asked for. When the planner has alternatives, the first is returned. Drive times don't account for traffic.",
+      "fields": {
+        "device_id": {
+          "name": "Vehicle",
+          "description": "The Rivian vehicle."
+        },
+        "stops": {
+          "name": "Stops",
+          "description": "The stops in order, each with a location (Home Assistant's home location if left out)."
+        },
+        "arrival_range": {
+          "name": "Preferred arrival range",
+          "description": "The least charge to arrive with, in percent."
+        },
+        "location": {
+          "name": "Location",
+          "description": "Plan from here instead of the vehicle's location."
+        },
+        "starting_charge": {
+          "name": "Starting charge",
+          "description": "The charge to leave with, in percent, instead of the vehicle's battery level."
+        }
+      }
     }
   },
   "exceptions": {
@@ -1755,6 +1781,12 @@
     },
     "search_failed": {
       "message": "The place search failed: {error}"
+    },
+    "plan_failed": {
+      "message": "Couldn't plan the trip: {error}"
+    },
+    "charge_unknown": {
+      "message": "The vehicle's battery level is unknown"
     }
   }
 }
