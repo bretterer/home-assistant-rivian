@@ -20,6 +20,14 @@
           "otp": "Verification Code"
         },
         "title": "Setup your Rivian Integration"
+      },
+      "reauth_confirm": {
+        "title": "Sign in to Rivian again",
+        "description": "Rivian ended the session for {username}. Enter the password, then the verification code if Rivian asks for one.",
+        "data": {
+          "password": "Password",
+          "otp": "Verification Code"
+        }
       }
     }
   },
