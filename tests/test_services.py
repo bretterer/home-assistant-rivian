@@ -1329,3 +1329,40 @@ def test_plan_trip_schema_rejects(hass: SimpleNamespace, data: dict[str, Any]) -
 
     with pytest.raises(vol.Invalid):
         schema({services.ATTR_DEVICE_ID: DEVICE_ID, "stops": STOPS} | data)
+
+
+@pytest.mark.parametrize(
+    "service", [services.SERVICE_SEND_TRIP, services.SERVICE_PLAN_TRIP]
+)
+def test_trip_schema_takes_a_whole_search_result(
+    hass: SimpleNamespace, service: str
+) -> None:
+    """A search_places result is a stop as it is, keeping its name and location."""
+    schema = _register(hass)[1][service]
+    result = {
+        "place_id": "p",
+        "name": "REI",
+        "address": None,
+        "location": {"latitude": 39.05, "longitude": -94.48},
+        "drive_distance": 1200,
+        "drive_duration": 300,
+    }
+
+    data = schema({services.ATTR_DEVICE_ID: DEVICE_ID, "stops": [result]})
+    assert data["stops"] == [
+        {"name": "REI", "location": {"latitude": 39.05, "longitude": -94.48}}
+    ]
+
+
+@pytest.mark.parametrize(
+    "service", [services.SERVICE_SEND_TRIP, services.SERVICE_PLAN_TRIP]
+)
+def test_trip_schema_refuses_an_unknown_stop_key(
+    hass: SimpleNamespace, service: str
+) -> None:
+    """A misspelled key is refused, rather than the stop defaulting to home."""
+    schema = _register(hass)[1][service]
+    stop = {"locaton": {"latitude": 39.05, "longitude": -94.48}}
+
+    with pytest.raises(vol.Invalid):
+        schema({services.ATTR_DEVICE_ID: DEVICE_ID, "stops": [stop]})
