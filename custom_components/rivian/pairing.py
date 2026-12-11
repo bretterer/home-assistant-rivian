@@ -220,6 +220,64 @@ async def async_wait_for_vehicle(
         active_scan.cancel()
 
 
+# A connection attempt waits up to 20 seconds, and the vehicle can change its address
+# meanwhile: pairing looks for it again up to this many times
+VEHICLE_ADDRESS_FOLLOWS: Final = 2
+
+
+def is_primary_radio(service_info: BluetoothServiceInfoBleak) -> bool:
+    """Return whether a Rivian vehicle's primary radio sent the advertisement."""
+    sensor = decode_sensor(service_info)
+    return sensor is not None and sensor[0] == "primary"
+
+
+def primary_radio_addresses(hass: HomeAssistant) -> set[str]:
+    """Return the addresses of the Rivian primary radios Home Assistant has heard."""
+    return {
+        info.address
+        for info in bluetooth.async_discovered_service_info(hass, connectable=True)
+        if is_primary_radio(info)
+    }
+
+
+async def async_pair_unless_moved(
+    hass: HomeAssistant, known: set[str], pairing: Coroutine[Any, Any, bool]
+) -> bool | str:
+    """Return whether `pairing` paired, or the new address if a vehicle moved.
+
+    A move is a primary radio at an address not in `known`. A proxy hears it between
+    connection attempts, without the vehicle's service UUID, so the caller's search
+    checks it is this vehicle. Cancelling it cancels `pairing`.
+    """
+    moved: asyncio.Future[str] = hass.loop.create_future()
+
+    def _check(
+        info: BluetoothServiceInfoBleak, _change: bluetooth.BluetoothChange
+    ) -> None:
+        if not moved.done() and info.address not in known and is_primary_radio(info):
+            moved.set_result(info.address)
+
+    unregister = bluetooth.async_register_callback(
+        hass,
+        _check,
+        {"connectable": True, "manufacturer_id": RIVIAN_MANUFACTURER_ID},
+        BluetoothScanningMode.ACTIVE,
+    )
+    task = hass.async_create_task(pairing)
+    try:
+        await asyncio.wait({task, moved}, return_when=asyncio.FIRST_COMPLETED)
+    finally:
+        unregister()
+        if not task.done():
+            task.cancel()
+            await asyncio.wait({task})
+    if not task.cancelled():
+        return task.result()
+    if moved.done():
+        return moved.result()
+    raise asyncio.CancelledError
+
+
 class PairingResult(StrEnum):
     """How an attempt to pair with a vehicle ended."""
 
@@ -289,28 +347,49 @@ async def _async_pair_vehicle(
     tried: set[str] = set()
 
     def _accept(service_info: BluetoothServiceInfoBleak) -> bool:
-        if service_info.address in tried or not is_phone_key_advertisement(
-            service_info, service_uuid
-        ):
+        # the address the vehicle moved away from is back if it advertises again,
+        # as when another vehicle's radio was the one that moved
+        retried = service_info.address == moved_from and service_info.time > moved_at
+        if (
+            service_info.address in tried and not retried
+        ) or not is_phone_key_advertisement(service_info, service_uuid):
             return False
         _LOGGER.debug("Found %s (RSSI: %s)", service_info.device, service_info.rssi)
         tried.add(service_info.address)
         return True
 
+    def _pair(device: BLEDevice) -> Coroutine[Any, Any, bool]:
+        return rivian_ble.pair_phone(
+            device,
+            phone_id,
+            vas_vehicle_id,
+            vehicle_public_key,
+            private_key,
+            device_model=PAIRING_DEVICE_MODEL,
+        )
+
     result = PairingResult.NOT_FOUND
+    follows = 0
+    moved_from: str | None = None
+    moved_at = 0.0
     while True:
-        on_status("Looking for the vehicle in Set up…", 0.1)
+        if not moved_from:
+            on_status("Looking for the vehicle in Set up…", 0.1)
         _LOGGER.debug(
             "Searching for %s or a vehicle advertising %s",
             rivian_ble.DEVICE_LOCAL_NAME,
             service_uuid,
         )
+        # a primary radio first heard after this, other than the vehicle's, is the
+        # vehicle moving to a new address
+        heard = primary_radio_addresses(hass)
         try:
             # Gen 1 R1s match by name, Gen 2 R1s and R2s by service UUID
             service_info = await async_wait_for_vehicle(hass, _accept)
         except TimeoutError:
             _LOGGER.debug("No vehicle in Set up for this key found")
             return result
+        moved_from = None
         log_matching_advertisements(hass, service_uuid)
         device = service_info.device
         # a Gen 2 R1 or R2, matched by its service UUID; any other match is a
@@ -318,6 +397,7 @@ async def _async_pair_vehicle(
         # up also advertises the service UUID, along with its name.
         this_vehicle = service_uuid in service_info.service_uuids
         gen1 = service_info.advertisement.local_name == rivian_ble.DEVICE_LOCAL_NAME
+        watch = this_vehicle and not gen1 and follows < VEHICLE_ADDRESS_FOLLOWS
         if not is_local_bluez_device(device):
             on_status(
                 f"Found the vehicle (signal {service_info.rssi} dBm). Clearing an "
@@ -332,14 +412,25 @@ async def _async_pair_vehicle(
                     "Couldn't set BT controller to pairable, phone pairing may fail"
                 )
         on_status("Connecting to the vehicle and pairing…", 0.5)
-        if await rivian_ble.pair_phone(
-            device,
-            phone_id,
-            vas_vehicle_id,
-            vehicle_public_key,
-            private_key,
-            device_model=PAIRING_DEVICE_MODEL,
-        ):
+        if watch:
+            paired = await async_pair_unless_moved(
+                hass, heard | {device.address}, _pair(device)
+            )
+            if isinstance(paired, str):
+                follows += 1
+                result = PairingResult.FAILED
+                moved_from = device.address
+                moved_at = bluetooth.MONOTONIC_TIME()
+                _LOGGER.debug(
+                    "%s appeared while connecting to %s; looking for the vehicle again",
+                    paired,
+                    moved_from,
+                )
+                on_status("The vehicle changed address, looking for it again…", 0.4)
+                continue
+        else:
+            paired = await _pair(device)
+        if paired:
             return PairingResult.PAIRED
         if this_vehicle:
             return (
