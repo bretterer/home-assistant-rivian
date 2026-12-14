@@ -7,6 +7,7 @@ from typing import Any, Final
 
 from aiohttp import ClientError
 from rivian.exceptions import RivianApiException
+from rivian.rivian import CHARGING_NETWORK_IDS
 from rivian.utils import place_url
 import voluptuous as vol
 
@@ -598,6 +599,10 @@ def async_setup_services(hass: HomeAssistant) -> None:
                 stops,
                 call.data[ATTR_ARRIVAL_RANGE],
                 starting_charge,
+                # the settings `send_trip` has the vehicle plan with
+                has_adapter=True,
+                network_preferences=dict.fromkeys(CHARGING_NETWORK_IDS, 1),
+                avoid_tolls=False,
             )
         except (ClientError, ValueError, AttributeError) as err:
             # Such as an error page or empty body, which the client fails on reading

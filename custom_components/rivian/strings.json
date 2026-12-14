@@ -1666,7 +1666,7 @@
     },
     "plan_trip": {
       "name": "Plan trip",
-      "description": "Plans a trip with Rivian's trip planner, without sending it to the vehicle, and returns the drive and charging time, the distance, the charge on arrival and the stops, with the charging stops the planner added. The status returned is OK, NO_ROUTE_FOUND, which comes with no plan, or FAILED_TO_ARRIVE_ABOVE_TARGET, which comes with a plan that falls short of the charge asked for. When the planner has alternatives, the first is returned. Drive times don't account for traffic.",
+      "description": "Plans a trip with Rivian's trip planner, without sending it to the vehicle, and returns the drive and charging time, the distance, the charge on arrival and the stops, with the charging stops the planner added. The status returned is OK, NO_ROUTE_FOUND, which comes with no plan, or FAILED_TO_ARRIVE_ABOVE_TARGET, which comes with a plan that falls short of the charge asked for. When the planner has alternatives, the first is returned. The planner is given what Send trip sends: an adapter, every charging network and nothing to avoid. Drive times don't account for traffic.",
       "fields": {
         "device_id": {
           "name": "Vehicle",

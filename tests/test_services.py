@@ -1168,8 +1168,17 @@ def planner(vehicle: MagicMock) -> MagicMock:
     return vehicle
 
 
+# what send_trip has the vehicle plan with: an adapter, every charging network
+# (the two in conftest's client stub) and nothing avoided
+AS_SEND_TRIP = {
+    "has_adapter": True,
+    "network_preferences": {"10001": 1, "10002": 1},
+    "avoid_tolls": False,
+}
+
+
 async def test_plan_trip(hass: SimpleNamespace, planner: MagicMock) -> None:
-    """A trip is planned from the vehicle's location and battery level."""
+    """A trip is planned from the vehicle's location and battery level, as send_trip plans it."""
     plan = _handlers(hass)[services.SERVICE_PLAN_TRIP]
 
     assert await plan(_trip_call()) == {
@@ -1197,7 +1206,7 @@ async def test_plan_trip(hass: SimpleNamespace, planner: MagicMock) -> None:
         ],
     }
     planner.api.plan_trip.assert_awaited_once_with(
-        "vehicle", (40.1, -92.5), [(39.05, -94.48)], 30, 64.2
+        "vehicle", (40.1, -92.5), [(39.05, -94.48)], 30, 64.2, **AS_SEND_TRIP
     )
 
 
@@ -1216,7 +1225,7 @@ async def test_plan_trip_from_a_location_and_charge(
         )
     )
     planner.api.plan_trip.assert_awaited_once_with(
-        "vehicle", (1.0, 2.0), [(38.9, -94.6)], 30, 0.0
+        "vehicle", (1.0, 2.0), [(38.9, -94.6)], 30, 0.0, **AS_SEND_TRIP
     )
 
 
