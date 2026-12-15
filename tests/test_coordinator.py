@@ -32,6 +32,7 @@ def _schedule_coordinator() -> VehicleCoordinator:
     coordinator._departure_stale = False
     coordinator._expect_empty_schedules = False
     coordinator._empty_list_hold = None
+    coordinator._no_list_wait = None
     coordinator._departure_failure_logged = False
     coordinator._departure_retry = None
     coordinator._departure_retry_delay = coordinator_module.DEPARTURE_RETRY_MIN
@@ -403,6 +404,7 @@ def _failing_subscription(subscription: int) -> tuple[VehicleCoordinator, AsyncM
     coordinator._departure_retry = None
     coordinator._departure_retry_delay = coordinator_module.DEPARTURE_RETRY_MIN
     coordinator._empty_list_hold = None
+    coordinator._no_list_wait = None
     coordinator._departure_stale = False
     coordinator._shutting_down = False
     unsubscribe = AsyncMock()
@@ -611,6 +613,87 @@ async def test_wait_for_a_list_from_a_replaced_subscription_is_ignored(
     assert coordinator._departure_schedules == []
 
 
+async def test_empty_list_during_the_wait_is_held_as_usual(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An empty list ends the wait for a list and gets the empty list's own hold.
+
+    So a full list just after it still wins, however late in the wait it came.
+    """
+    coordinator, timers = _unknown_list_coordinator(monkeypatch)
+    await coordinator._subscribe_departure_schedules()
+
+    _received(coordinator, [])
+
+    timers.calls[0][2].assert_called_once()  # the wait for a list is cancelled
+    assert timers.calls[1][0] == coordinator_module.DEPARTURE_EMPTY_LIST_HOLD
+    _received(coordinator, [{"id": "a"}])
+    timers.calls[1][2].assert_called_once()
+    assert coordinator._departure_schedules == [{"id": "a"}]
+
+
+@pytest.mark.parametrize(
+    ("schedules", "stale", "expect_empty", "waits"),
+    [
+        ([], True, False, True),
+        ([{"id": "a"}], True, True, True),
+        ([{"id": "a"}], True, False, False),
+        ([], False, False, False),
+    ],
+    ids=["empty-after-feed-ended", "deleting-the-last", "had-schedules", "confirmed"],
+)
+async def test_silent_resubscribe_confirms_an_empty_list(
+    monkeypatch: pytest.MonkeyPatch,
+    schedules: list[Any],
+    stale: bool,
+    expect_empty: bool,
+    waits: bool,
+) -> None:
+    """No list after resubscribing confirms an empty list, within the refresh wait.
+
+    Otherwise a vehicle without schedules stays unconfirmed once its feed has ended
+    or after HA deletes its last schedule, and every Precondition press fails. A
+    list that had schedules isn't emptied by silence.
+    """
+    coordinator, timers = _unknown_list_coordinator(monkeypatch)
+    coordinator._departure_schedules = schedules
+    coordinator._departure_stale = stale
+    coordinator._expect_empty_schedules = expect_empty
+
+    await coordinator._subscribe_departure_schedules()
+
+    assert len(timers.calls) == waits
+    if waits:
+        assert timers.calls[0][0] == coordinator_module.DEPARTURE_EMPTY_LIST_HOLD
+        assert (
+            coordinator_module.DEPARTURE_EMPTY_LIST_HOLD
+            < coordinator_module.DEPARTURE_REFRESH_TIMEOUT
+        )
+        timers.calls[0][1](None)  # nothing came
+        assert coordinator._departure_schedules == []
+        assert not coordinator._departure_stale
+        assert coordinator._departure_refreshed.is_set()
+
+
+async def test_refresh_after_the_feed_ended_succeeds_without_a_list(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A read after the feed ended, such as a Precondition press, isn't refused."""
+    coordinator, timers = _unknown_list_coordinator(monkeypatch)
+    coordinator._departure_schedules = []
+    coordinator._departure_stale = True  # as the feed ending leaves it
+
+    refresh = asyncio.ensure_future(coordinator._ensure_fresh_departure_schedules())
+    for _ in range(5):
+        await asyncio.sleep(0)
+    assert not refresh.done()  # waiting for the list
+    timers.calls[-1][1](None)  # none came
+
+    await asyncio.wait_for(refresh, 1)
+    assert coordinator._departure_schedules == []
+    assert not coordinator._departure_stale
+
+
 @pytest.mark.parametrize(
     ("result", "key"),
     [
@@ -784,8 +867,11 @@ async def test_overlapping_departure_subscribes_open_one() -> None:
     coordinator._departure_subscribe_lock = asyncio.Lock()
     coordinator._departure_subscription = 0
     coordinator._empty_list_hold = None
+    coordinator._no_list_wait = None
     coordinator._shutting_down = False
-    coordinator._departure_schedules = []  # known, so there's no wait for a list
+    # known and confirmed, so there's no wait for a list
+    coordinator._departure_schedules = []
+    coordinator._departure_stale = False
 
     async def subscribe(vehicle_id: str, callback: Any, **kwargs: Any) -> AsyncMock:
         await asyncio.sleep(0)
