@@ -495,6 +495,122 @@ def test_hold_from_a_replaced_subscription_is_ignored(
     assert not coordinator._departure_refreshed.is_set()
 
 
+def _unknown_list_coordinator(
+    monkeypatch: pytest.MonkeyPatch, on_subscribe: Any = None
+) -> tuple[VehicleCoordinator, _Timers]:
+    """A coordinator whose schedules haven't arrived, about to subscribe."""
+    coordinator, timers = _held_coordinator(monkeypatch)
+    coordinator._departure_schedules = None
+    coordinator._departure_subscribe_lock = asyncio.Lock()
+    coordinator._unsub_departure_handler = None
+    coordinator._shutting_down = False
+
+    async def subscribe(vehicle_id: str, callback: Any, **kwargs: Any) -> AsyncMock:
+        if on_subscribe:
+            on_subscribe(coordinator)
+        return AsyncMock()
+
+    coordinator.api = MagicMock(
+        subscribe_for_departure_schedules=AsyncMock(side_effect=subscribe)
+    )
+    return coordinator, timers
+
+
+async def test_no_list_after_subscribing_means_no_schedules(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Rivian sends no list at all to a vehicle without departure schedules.
+
+    So the schedules, and the keyless button with them, would stay unknown.
+    """
+    coordinator, timers = _unknown_list_coordinator(monkeypatch)
+
+    await coordinator._subscribe_departure_schedules()
+
+    assert len(timers.calls) == 1
+    assert timers.calls[0][0] == coordinator_module.DEPARTURE_NO_LIST_WAIT
+    assert coordinator._departure_schedules is None  # not before the wait is up
+
+    timers.calls[0][1](None)  # nothing came
+
+    assert coordinator._departure_schedules == []
+    assert coordinator._departure_refreshed.is_set()
+    assert not coordinator._departure_stale
+    coordinator.async_update_listeners.assert_called_once()
+
+
+async def test_list_arriving_ends_the_wait_for_one(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A vehicle's schedules arriving, however late, are used as they are."""
+    coordinator, timers = _unknown_list_coordinator(monkeypatch)
+    await coordinator._subscribe_departure_schedules()
+
+    _received(coordinator, [{"id": "a"}])
+
+    timers.calls[0][2].assert_called_once()  # the wait is cancelled
+    assert coordinator._departure_schedules == [{"id": "a"}]
+
+
+@pytest.mark.parametrize(
+    ("arrives", "schedules", "holds"),
+    [([{"id": "a"}], [{"id": "a"}], 0), ([], None, 1)],
+    ids=["list", "empty-list"],
+)
+async def test_list_during_subscribe_needs_no_wait(
+    monkeypatch: pytest.MonkeyPatch,
+    arrives: list[Any],
+    schedules: list[Any] | None,
+    holds: int,
+) -> None:
+    """A list that came while subscribing is used, or held as usual if empty."""
+    coordinator, timers = _unknown_list_coordinator(
+        monkeypatch, lambda coordinator: _received(coordinator, arrives)
+    )
+
+    await coordinator._subscribe_departure_schedules()
+
+    assert coordinator._departure_schedules == schedules
+    assert len(timers.calls) == holds
+    if holds:  # the empty list's own, shorter hold
+        assert timers.calls[0][0] == coordinator_module.DEPARTURE_EMPTY_LIST_HOLD
+
+
+async def test_no_wait_for_a_list_once_known_or_unsubscribed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Known schedules aren't replaced, and a failed subscribe is retried instead."""
+    coordinator, timers = _unknown_list_coordinator(monkeypatch)
+    coordinator._departure_schedules = [{"id": "a"}]
+    await coordinator._subscribe_departure_schedules()
+    assert not timers.calls
+
+    coordinator, timers = _unknown_list_coordinator(monkeypatch)
+    coordinator.api.subscribe_for_departure_schedules = AsyncMock(return_value=None)
+    coordinator._departure_retry = None
+    await coordinator._subscribe_departure_schedules()
+    assert [call[0] for call in timers.calls] == [
+        coordinator_module.DEPARTURE_RETRY_MIN
+    ]
+
+
+async def test_wait_for_a_list_from_a_replaced_subscription_is_ignored(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Resubscribing cancels the wait; the new subscription waits again."""
+    coordinator, timers = _unknown_list_coordinator(monkeypatch)
+    await coordinator._subscribe_departure_schedules()
+
+    await coordinator._subscribe_departure_schedules(force=True)
+
+    timers.calls[0][2].assert_called_once()  # the first wait is cancelled
+    assert len(timers.calls) == 2
+    timers.calls[0][1](None)  # had it ended anyway
+    assert coordinator._departure_schedules is None
+    timers.calls[1][1](None)
+    assert coordinator._departure_schedules == []
+
+
 @pytest.mark.parametrize(
     ("result", "key"),
     [
@@ -669,6 +785,7 @@ async def test_overlapping_departure_subscribes_open_one() -> None:
     coordinator._departure_subscription = 0
     coordinator._empty_list_hold = None
     coordinator._shutting_down = False
+    coordinator._departure_schedules = []  # known, so there's no wait for a list
 
     async def subscribe(vehicle_id: str, callback: Any, **kwargs: Any) -> AsyncMock:
         await asyncio.sleep(0)

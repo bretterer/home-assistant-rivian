@@ -123,6 +123,9 @@ DEPARTURE_REFRESH_TIMEOUT = 10
 # How long an empty schedule list after schedules is held back, as Rivian can send
 # one just before the full list; it's used if no other list arrives by then
 DEPARTURE_EMPTY_LIST_HOLD = 5
+# Rivian sends no list at all, not an empty one, to a vehicle without departure
+# schedules. If no list has arrived this long after subscribing, there are none
+DEPARTURE_NO_LIST_WAIT = 30
 # A failed departure schedule feed is subscribed to again after this many seconds,
 # doubling up to the most. Not left to the refresh, which the vehicle's pushed
 # updates keep putting off while it's awake
@@ -1033,6 +1036,16 @@ class VehicleCoordinator(RivianDataUpdateCoordinator[dict[str, Any]]):
                     self.vehicle_id,
                 )
                 self._schedule_departure_retry()
+            elif self._departure_schedules is None and self._empty_list_hold is None:
+                # Rivian sends a vehicle without departure schedules no list at all,
+                # so until one arrives the schedules stay unknown, and the keyless
+                # button with them. If none comes, there are none. Held like an
+                # empty list: any list that arrives, or the feed ending, cancels it
+                self._empty_list_hold = async_call_later(
+                    self.hass,
+                    DEPARTURE_NO_LIST_WAIT,
+                    partial(self._accept_empty_list, self._departure_subscription),
+                )
 
     @callback
     def _schedule_departure_retry(self) -> None:
@@ -1137,7 +1150,9 @@ class VehicleCoordinator(RivianDataUpdateCoordinator[dict[str, Any]]):
     def _accept_empty_list(self, subscription: int, _now: datetime) -> None:
         """Use an empty list no other list followed: they're really all gone.
 
-        Only from the subscription that's still current.
+        Also when no list came at all after subscribing, which is how Rivian
+        answers for a vehicle without departure schedules. Only from the
+        subscription that's still current.
         """
         self._empty_list_hold = None
         if subscription == self._departure_subscription:
