@@ -450,6 +450,7 @@ async def test_unload_during_cleanup_does_not_rearm(
     coordinator._unsubscribe = AsyncMock()
     coordinator._empty_list_hold = None
     coordinator._no_list_wait = None
+    coordinator._departure_create_unconfirmed = False
     coordinator.config_entry = MagicMock()
     del coordinator._schedule_reconcile  # use the real method
     monkeypatch.setattr(

@@ -33,6 +33,7 @@ def _schedule_coordinator() -> VehicleCoordinator:
     coordinator._expect_empty_schedules = False
     coordinator._empty_list_hold = None
     coordinator._no_list_wait = None
+    coordinator._departure_create_unconfirmed = False
     coordinator._departure_failure_logged = False
     coordinator._departure_retry = None
     coordinator._departure_retry_delay = coordinator_module.DEPARTURE_RETRY_MIN
@@ -405,6 +406,7 @@ def _failing_subscription(subscription: int) -> tuple[VehicleCoordinator, AsyncM
     coordinator._departure_retry_delay = coordinator_module.DEPARTURE_RETRY_MIN
     coordinator._empty_list_hold = None
     coordinator._no_list_wait = None
+    coordinator._departure_create_unconfirmed = False
     coordinator._departure_stale = False
     coordinator._shutting_down = False
     unsubscribe = AsyncMock()
@@ -675,6 +677,47 @@ async def test_silent_resubscribe_confirms_an_empty_list(
         assert coordinator._departure_refreshed.is_set()
 
 
+async def test_silence_after_a_create_waits_past_the_refresh(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A create may have added a schedule, so silence soon after doesn't mean none.
+
+    Otherwise a second Precondition press while the list is slow could add a second
+    temporary schedule rather than move the first.
+    """
+    coordinator, timers = _unknown_list_coordinator(monkeypatch)
+    coordinator._departure_schedules = []
+    coordinator._departure_stale = True
+    coordinator._departure_create_unconfirmed = True
+
+    await coordinator._subscribe_departure_schedules()
+
+    assert timers.calls[0][0] == coordinator_module.DEPARTURE_NO_LIST_WAIT
+    assert (
+        coordinator_module.DEPARTURE_NO_LIST_WAIT
+        > coordinator_module.DEPARTURE_REFRESH_TIMEOUT
+    )
+    _received(coordinator, [{"id": "a"}])  # it did add one
+    timers.calls[0][2].assert_called_once()
+    assert coordinator._departure_schedules == [{"id": "a"}]
+    assert not coordinator._departure_create_unconfirmed
+
+
+async def test_create_is_unconfirmed_even_if_its_request_fails() -> None:
+    """Rivian may apply a create whose request failed, so it's marked before sending."""
+    coordinator = _schedule_coordinator()
+    coordinator._departure_lock = asyncio.Lock()
+    coordinator.api = MagicMock()
+    coordinator._departure_schedule_mutation = AsyncMock(
+        side_effect=ConnectionError("web socket closed")
+    )
+
+    with pytest.raises(ConnectionError):
+        await coordinator.create_departure_schedule({})
+
+    assert coordinator._departure_create_unconfirmed
+
+
 async def test_refresh_after_the_feed_ended_succeeds_without_a_list(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -868,6 +911,7 @@ async def test_overlapping_departure_subscribes_open_one() -> None:
     coordinator._departure_subscription = 0
     coordinator._empty_list_hold = None
     coordinator._no_list_wait = None
+    coordinator._departure_create_unconfirmed = False
     coordinator._shutting_down = False
     # known and confirmed, so there's no wait for a list
     coordinator._departure_schedules = []

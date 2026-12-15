@@ -127,7 +127,8 @@ DEPARTURE_EMPTY_LIST_HOLD = 5
 # schedules. If no list has arrived this long after subscribing, there are none.
 # When refreshing a list that's empty, or expected to be after deleting the last
 # schedule, silence counts after DEPARTURE_EMPTY_LIST_HOLD instead, within
-# DEPARTURE_REFRESH_TIMEOUT
+# DEPARTURE_REFRESH_TIMEOUT. Not after a create that may have added one: then only
+# after this long, past the refresh wait
 DEPARTURE_NO_LIST_WAIT = 30
 # A failed departure schedule feed is subscribed to again after this many seconds,
 # doubling up to the most. Not left to the refresh, which the vehicle's pushed
@@ -672,6 +673,9 @@ class VehicleCoordinator(RivianDataUpdateCoordinator[dict[str, Any]]):
         self._empty_list_hold: CALLBACK_TYPE | None = None
         # Waiting for any list after subscribing, as Rivian sends none for no schedules
         self._no_list_wait: CALLBACK_TYPE | None = None
+        # Set by a create until a list shows whether it added a schedule, as silence
+        # soon after doesn't mean there are none
+        self._departure_create_unconfirmed = False
         self._departure_subscription = 0
         self._departure_failure_logged = False
         self._departure_retry: CALLBACK_TYPE | None = None
@@ -789,6 +793,8 @@ class VehicleCoordinator(RivianDataUpdateCoordinator[dict[str, Any]]):
         """Create a departure schedule via Rivian API mutation."""
         self._require_departure_support()
         async with self._departure_lock:
+            # set before sending, as Rivian may apply it even if the request fails
+            self._departure_create_unconfirmed = True
             await self._departure_schedule_mutation(
                 "createDepartureSchedule",
                 self.api.create_departure_schedule(self.vehicle_id, schedule),
@@ -1059,6 +1065,7 @@ class VehicleCoordinator(RivianDataUpdateCoordinator[dict[str, Any]]):
                     self.hass,
                     DEPARTURE_NO_LIST_WAIT
                     if self._departure_schedules is None
+                    or self._departure_create_unconfirmed
                     else DEPARTURE_EMPTY_LIST_HOLD,
                     partial(self._accept_no_list, self._departure_subscription),
                 )
@@ -1205,6 +1212,7 @@ class VehicleCoordinator(RivianDataUpdateCoordinator[dict[str, Any]]):
         if schedules != self._departure_schedules:
             self._departure_schedules = schedules
             self.async_update_listeners()
+        self._departure_create_unconfirmed = False
         # a delivered list is authoritative: let a waiting mutation proceed and clear
         # the stale marker so reads no longer need to force a refresh
         self._departure_refreshed.set()

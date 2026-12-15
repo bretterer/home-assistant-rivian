@@ -47,6 +47,7 @@ def vehicle(
     coor._departure_subscription = 0
     coor._empty_list_hold = None
     coor._no_list_wait = None
+    coor._departure_create_unconfirmed = False
     coor._initial = asyncio.Event()
     coor._saved_state = None
     coor._restored = False
