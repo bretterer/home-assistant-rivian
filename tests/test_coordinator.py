@@ -10,6 +10,7 @@ import asyncio
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
+from aiohttp import ClientError
 import pytest
 from rivian.exceptions import RivianApiException
 
@@ -704,18 +705,50 @@ async def test_silence_after_a_create_waits_past_the_refresh(
 
 
 async def test_create_is_unconfirmed_even_if_its_request_fails() -> None:
-    """Rivian may apply a create whose request failed, so it's marked before sending."""
+    """Rivian may apply a create whose request failed, so it's marked as sent."""
     coordinator = _schedule_coordinator()
     coordinator._departure_lock = asyncio.Lock()
-    coordinator.api = MagicMock()
-    coordinator._departure_schedule_mutation = AsyncMock(
-        side_effect=ConnectionError("web socket closed")
+    coordinator.api = MagicMock(
+        create_departure_schedule=AsyncMock(side_effect=ClientError("closed"))
     )
 
-    with pytest.raises(ConnectionError):
+    with pytest.raises(HomeAssistantError):
         await coordinator.create_departure_schedule({})
 
     assert coordinator._departure_create_unconfirmed
+    assert coordinator._departure_stale
+
+
+async def test_create_stays_unconfirmed_after_a_list_during_its_request() -> None:
+    """A list that arrived while the create was pending may predate it."""
+    coordinator = _schedule_coordinator()
+    coordinator._departure_lock = asyncio.Lock()
+    coordinator._departure_refreshed = asyncio.Event()
+    coordinator._departure_schedules = []
+    coordinator._precondition_pending = []
+    coordinator._precondition_ids = {}
+    coordinator.async_update_listeners = MagicMock()
+    response = MagicMock()
+    response.json = AsyncMock(
+        return_value={"data": {"createDepartureSchedule": {"success": True}}}
+    )
+
+    async def request(*args: Any) -> MagicMock:
+        coordinator._apply_departure_schedules([])  # such as a held empty list
+        return response
+
+    coordinator.api = MagicMock(create_departure_schedule=request)
+    marked_when_refreshing = []
+
+    async def subscribe(force: bool = False) -> None:
+        marked_when_refreshing.append(coordinator._departure_create_unconfirmed)
+        coordinator._departure_refreshed.set()
+
+    coordinator._subscribe_departure_schedules = subscribe
+
+    await coordinator.create_departure_schedule({})
+
+    assert marked_when_refreshing == [True]
 
 
 async def test_refresh_after_the_feed_ended_succeeds_without_a_list(

@@ -793,11 +793,10 @@ class VehicleCoordinator(RivianDataUpdateCoordinator[dict[str, Any]]):
         """Create a departure schedule via Rivian API mutation."""
         self._require_departure_support()
         async with self._departure_lock:
-            # set before sending, as Rivian may apply it even if the request fails
-            self._departure_create_unconfirmed = True
             await self._departure_schedule_mutation(
                 "createDepartureSchedule",
                 self.api.create_departure_schedule(self.vehicle_id, schedule),
+                adds_schedule=True,
             )
 
     async def update_departure_schedule(
@@ -876,12 +875,18 @@ class VehicleCoordinator(RivianDataUpdateCoordinator[dict[str, Any]]):
         request: Coroutine[Any, Any, ClientResponse],
         *,
         expect_empty: bool = False,
+        adds_schedule: bool = False,
     ) -> None:
         """Run a departure schedule mutation and refresh the schedules.
 
         With ``expect_empty``, an empty list is taken as real once Rivian has
         accepted the mutation, not while it's pending, as one can come and go then.
+        With ``adds_schedule``, no list isn't taken as no schedules soon after, until
+        a list arrives once the request has settled, as Rivian may apply a create
+        whose request failed.
         """
+        if adds_schedule:
+            self._departure_create_unconfirmed = True
         try:
             response = await request
             if not isinstance(data := await response.json(), dict):
@@ -933,6 +938,9 @@ class VehicleCoordinator(RivianDataUpdateCoordinator[dict[str, Any]]):
             # merging stale data. Only an authoritative payload (in
             # _process_departure_schedules) clears the flag.
             self._departure_stale = True
+            if adds_schedule:
+                # again, as a list during the request may predate it
+                self._departure_create_unconfirmed = True
             # nor is an empty list held from before or during it: refused, it's not
             # real, and accepted, the refresh replaces it
             self._cancel_empty_list_hold()
