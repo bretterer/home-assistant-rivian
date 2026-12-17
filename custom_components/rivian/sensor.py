@@ -401,6 +401,30 @@ def _waypoint_attributes(waypoint: dict[str, Any] | None) -> dict[str, Any] | No
     return attributes
 
 
+def _stop_attributes(
+    waypoint: dict[str, Any], is_next: bool, arrival: datetime | None
+) -> dict[str, Any]:
+    """Return one of the trip's stops for the trip card, with its charge.
+
+    A charging stop also has the charge it leaves with and its charge_duration (s).
+    """
+    attributes = _waypoint_attributes(waypoint) or {}
+    charging = attributes.get("type") == "chargingStop"
+    stop = {
+        "name": _waypoint_name(waypoint),
+        "latitude": attributes.get("latitude"),
+        "longitude": attributes.get("longitude"),
+        "charging": charging,
+        "arrival": arrival,
+        "next": is_next,
+        "arrival_state_of_charge": attributes.get("arrival_state_of_charge"),
+    }
+    if charging:
+        stop["departure_state_of_charge"] = attributes.get("departure_state_of_charge")
+        stop["charge_duration"] = attributes.get("charge_duration")
+    return stop
+
+
 def _destination_attributes(coordinator: VehicleCoordinator) -> dict[str, Any] | None:
     """Return the destination's details, plus the trip's route for the trip card."""
     if (
@@ -424,14 +448,7 @@ def _destination_attributes(coordinator: VehicleCoordinator) -> dict[str, Any] |
         # excluded from the recorder)
         "route": coordinator.get("overviewPolyline"),
         "stops": [
-            {
-                "name": _waypoint_name(waypoint),
-                "latitude": _coordinate(waypoint.get("latitude")),
-                "longitude": _coordinate(waypoint.get("longitude")),
-                "charging": waypoint.get("type") == "chargingStop",
-                "arrival": stop_arrival(waypoint),
-                "next": waypoint is next_stop,
-            }
+            _stop_attributes(waypoint, waypoint is next_stop, stop_arrival(waypoint))
             for waypoint in _waypoints(coordinator)
         ],
         "trip_start": coordinator.get("originTime"),
