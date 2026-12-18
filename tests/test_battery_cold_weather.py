@@ -77,15 +77,15 @@ def test_battery_lfp_calibration(
 
 
 def test_cold_weather_soc(coor: coordinator.VehicleCoordinator) -> None:
-    """The cold weather graph's values reach the sensors' fields."""
+    """The cold weather charge bar's values reach the sensors' fields."""
     parallax(
         coor,
         "energy_edge_compute.graphs.cold_weather_soc",
         {"coldWeatherSoc": 46, "coldWeatherSocBlue": 0, "coldRangeImpact": 30},
     )
 
-    assert coor.get(DESCRIPTIONS["cold_weather_soc_green"].field) == 46
-    assert coor.get(DESCRIPTIONS["cold_weather_soc_blue"].field) == 0
+    assert coor.get(DESCRIPTIONS["available_state_of_charge"].field) == 46
+    assert coor.get(DESCRIPTIONS["cold_limited_state_of_charge"].field) == 0
     assert coor.get(DESCRIPTIONS["cold_range_impact"].field) == 30
 
 
@@ -93,8 +93,8 @@ def test_cold_weather_soc(coor: coordinator.VehicleCoordinator) -> None:
     "key",
     [
         "battery_cell_type",
-        "cold_weather_soc_green",
-        "cold_weather_soc_blue",
+        "available_state_of_charge",
+        "cold_limited_state_of_charge",
         "cold_range_impact",
         "battery_lfp_calibration",
     ],

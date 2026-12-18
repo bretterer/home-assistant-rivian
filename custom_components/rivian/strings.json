@@ -1110,11 +1110,11 @@
           "lg_4695": "LG 4695"
         }
       },
-      "cold_weather_soc_green": {
-        "name": "Cold weather state of charge (green)"
+      "available_state_of_charge": {
+        "name": "Available state of charge"
       },
-      "cold_weather_soc_blue": {
-        "name": "Cold weather state of charge (blue)"
+      "cold_limited_state_of_charge": {
+        "name": "Cold-limited state of charge"
       },
       "cold_range_impact": {
         "name": "Cold range impact"

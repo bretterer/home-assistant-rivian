@@ -461,10 +461,10 @@
             "battery_cell_type": {
                 "default": "mdi:battery-heart-variant"
             },
-            "cold_weather_soc_green": {
+            "available_state_of_charge": {
                 "default": "mdi:snowflake-thermometer"
             },
-            "cold_weather_soc_blue": {
+            "cold_limited_state_of_charge": {
                 "default": "mdi:snowflake-thermometer"
             },
             "cold_range_impact": {

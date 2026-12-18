@@ -89,6 +89,7 @@ Entities are available for all models (R1T, R1S and R2) unless noted otherwise.
 | Altitude                                            | Sensor         |                                                                                                                                |
 | Amperage                                            | Sensor         | Wallbox current                                                                                                                |
 | Amperage maximum                                    | Sensor         | Wallbox maximum current                                                                                                        |
+| Available state of charge\*                         | Sensor         | Charge available now; lower than the charge level while the battery is cold                                                    |
 | Battery capacity                                    | Sensor         |                                                                                                                                |
 | Battery cell type\*                                 | Sensor         |                                                                                                                                |
 | Battery LFP calibration\*                           | Binary sensor  | Whether the LFP battery needs a calibration charge                                                                             |
@@ -133,8 +134,7 @@ Entities are available for all models (R1T, R1S and R2) unless noted otherwise.
 | Closure state                                       | Binary sensor  | Open/closed status of all closures                                                                                             |
 | Cold range impact\*                                 | Sensor         | Range lost to cold weather                                                                                                     |
 | Cold range notification                             | Sensor         | Whether cold weather is reducing range                                                                                         |
-| Cold weather state of charge (blue)\*               | Sensor         | The blue value of the app's cold weather graph                                                                                 |
-| Cold weather state of charge (green)\*              | Sensor         | The green value of the app's cold weather graph                                                                                |
+| Cold-limited state of charge\*                      | Sensor         | Charge unavailable until the cold battery warms up                                                                             |
 | Defrost/defog                                       | Binary sensor  | Running/not running status                                                                                                     |
 | Departure schedule _name_                           | Switch         | One per schedule, to enable or disable it (see [Departure Schedules](#departure-schedules))                                    |
 | Destination                                         | Sensor         | Final stop of the active navigation trip                                                                                       |
