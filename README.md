@@ -102,8 +102,12 @@ Entities are available for all models (R1T, R1S and R2) unless noted otherwise.
 | Amperage                                              | Sensor         | Wallbox current                                                                                                                |
 | Amperage maximum                                      | Sensor         | Wallbox maximum current                                                                                                        |
 | Battery capacity                                      | Sensor         |                                                                                                                                |
+| Battery cell type\*                                   | Sensor         |                                                                                                                                |
+| Battery LFP calibration\*                             | Binary sensor  | Whether the LFP battery needs a calibration charge                                                                             |
 | Battery state of charge                               | Sensor         |                                                                                                                                |
 | Battery state of charge limit                         | Sensor         |                                                                                                                                |
+| Battery state of charge available\*                   | Sensor         | Charge available now; lower than the charge level while the battery is cold                                                    |
+| Battery state of charge unavailable (cold)\*          | Sensor         | Charge unavailable until the cold battery warms up                                                                             |
 | Battery thermal runaway propagation                   | Sensor         |                                                                                                                                |
 | Battery thermal status                                | Sensor         |                                                                                                                                |
 | Bearing                                               | Sensor         | Its `accuracy` attribute is the estimated error, when known                                                                    |
@@ -142,6 +146,7 @@ Entities are available for all models (R1T, R1S and R2) unless noted otherwise.
 | Charging time remaining                               | Sensor         |                                                                                                                                |
 | Charging time remaining validity\*                    | Sensor         | Whether the charging time remaining is valid, or the battery is discharging                                                    |
 | Closure state                                         | Binary sensor  | Open/closed status of all closures                                                                                             |
+| Cold range impact\*                                   | Sensor         | Range lost to cold weather                                                                                                     |
 | Cold range notification                               | Sensor         | Whether cold weather is reducing range                                                                                         |
 | Defrost/defog                                         | Binary sensor  | Running/not running status                                                                                                     |
 | Departure schedule _name_                             | Switch         | One per schedule, to enable or disable it, R1T and R1S only (see [Departure Schedules](#departure-schedules))                  |

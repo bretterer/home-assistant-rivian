@@ -306,6 +306,13 @@
       },
       "window_rear_closed": {
         "name": "Window liftgate"
+      },
+      "battery_lfp_calibration": {
+        "name": "Battery LFP calibration",
+        "state": {
+          "off": "Not needed",
+          "on": "Needed"
+        }
       }
     },
     "camera": {
@@ -1222,6 +1229,24 @@
       },
       "cellular_signal_strength": {
         "name": "Cellular signal strength"
+      },
+      "battery_cell_type": {
+        "name": "Battery cell type",
+        "state": {
+          "50g": "50G",
+          "53g": "53G",
+          "g124": "G124",
+          "lg_4695": "LG 4695"
+        }
+      },
+      "battery_state_of_charge_available": {
+        "name": "Battery state of charge available"
+      },
+      "battery_state_of_charge_unavailable_cold": {
+        "name": "Battery state of charge unavailable (cold)"
+      },
+      "cold_range_impact": {
+        "name": "Cold range impact"
       },
       "saved_location": {
         "name": "Saved location",
