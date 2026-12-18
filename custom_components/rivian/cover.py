@@ -8,6 +8,7 @@ from typing import Any, Final
 from rivian import VehicleCommand
 
 from homeassistant.components.cover import (
+    DOMAIN as COVER_DOMAIN,
     CoverDeviceClass,
     CoverEntity,
     CoverEntityFeature,
@@ -18,6 +19,7 @@ from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from .coordinator import RivianConfigEntry
 from .data_classes import RivianCoverEntityDescription
 from .entity import RivianVehicleControlEntity
+from .helpers import async_remove_stale_entities, has_vehicle_control
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -37,6 +39,7 @@ COVERS: Final[dict[str | None, tuple[RivianCoverEntityDescription, ...]]] = {
             is_closed=lambda coor: coor.get("closureFrunkClosed") != "open",
             is_opening=lambda coor: coor.get("closureFrunkNextAction") == "opening",
             is_closing=lambda coor: coor.get("closureFrunkNextAction") == "closing",
+            state_fields=("closureFrunkClosed", "closureFrunkNextAction"),
             close_cover=lambda coor: coor.send_vehicle_command(
                 command=VehicleCommand.CLOSE_FRUNK
             ),
@@ -44,6 +47,10 @@ COVERS: Final[dict[str | None, tuple[RivianCoverEntityDescription, ...]]] = {
                 command=VehicleCommand.OPEN_FRUNK
             ),
         ),
+    ),
+    # Like the Rivian app, only for vehicles that can open and close their
+    # windows remotely (not the R2)
+    "WINDOWS_CMD": (
         RivianCoverEntityDescription(
             key="windows",
             device_class=CoverDeviceClass.WINDOW,
@@ -52,6 +59,7 @@ COVERS: Final[dict[str | None, tuple[RivianCoverEntityDescription, ...]]] = {
             # Not "moving", which doesn't say which way
             is_opening=lambda coor: coor.get("windowsNextAction") == "opening",
             is_closing=lambda coor: coor.get("windowsNextAction") == "closing",
+            state_fields=(*WINDOWS, "windowsNextAction"),
             close_cover=lambda coor: coor.send_vehicle_command(
                 command=VehicleCommand.CLOSE_ALL_WINDOWS
             ),
@@ -75,8 +83,10 @@ COVERS: Final[dict[str | None, tuple[RivianCoverEntityDescription, ...]]] = {
                 coor.get("closureChargePortDoorNextAction") == "closing"
             ),
             can_close=lambda coor: (
-                coor.get("closureChargePortDoorNextAction") != "close_not_available"
+                coor.reported("closureChargePortDoorNextAction")
+                != "close_not_available"
             ),
+            state_fields=("chargePortState", "closureChargePortDoorNextAction"),
             close_cover=lambda coor: coor.send_vehicle_command(
                 command=VehicleCommand.CLOSE_CHARGE_PORT_DOOR
             ),
@@ -99,6 +109,7 @@ COVERS: Final[dict[str | None, tuple[RivianCoverEntityDescription, ...]]] = {
                 coor.get("closureLiftgateNextAction")
                 in ("closing", "closing_pause_not_allowed")
             ),
+            state_fields=("closureLiftgateClosed", "closureLiftgateNextAction"),
             close_cover=lambda coor: coor.send_vehicle_command(
                 command=VehicleCommand.CLOSE_LIFTGATE
             ),
@@ -113,6 +124,7 @@ COVERS: Final[dict[str | None, tuple[RivianCoverEntityDescription, ...]]] = {
             device_class=CoverDeviceClass.DOOR,
             translation_key="tonneau",
             is_closed=lambda coor: coor.get("closureTonneauClosed") != "open",
+            state_fields=("closureTonneauClosed",),
             close_cover=lambda coor: coor.send_vehicle_command(
                 command=VehicleCommand.CLOSE_TONNEAU_COVER
             ),
@@ -136,11 +148,25 @@ async def async_setup_entry(
     entities = [
         RivianCoverEntity(coordinators[vehicle_id], entry, description, vehicle)
         for vehicle_id, vehicle in vehicles.items()
-        if vehicle.get("phone_identity_id")
+        if has_vehicle_control(vehicle)
         for feature, descriptions in COVERS.items()
         if feature is None or feature in (vehicle.get("supported_features", []))
         for description in descriptions
     ]
+    # earlier versions created the windows cover for every vehicle; remove it from
+    # those that report their features without WINDOWS_CMD, like the R2
+    async_remove_stale_entities(
+        hass,
+        COVER_DOMAIN,
+        (
+            f"{vehicle['vin']}-{description.key}"
+            for vehicle in vehicles.values()
+            if (features := vehicle.get("supported_features"))
+            and "WINDOWS_CMD" not in features
+            for description in COVERS["WINDOWS_CMD"]
+        ),
+        (entity.unique_id for entity in entities),
+    )
     async_add_entities(entities)
 
 

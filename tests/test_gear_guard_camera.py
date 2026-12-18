@@ -94,6 +94,7 @@ async def test_early_candidates_follow_the_offer() -> None:
     """Browser candidates sent while the stream starts reach the vehicle after the offer."""
     entity = object.__new__(camera.RivianGearGuardCamera)
     entity._camera, entity._sessions, entity._pending = "front", {}, {}
+    entity.vehicle_cameras = [entity]
     entity.entity_id = "camera.gear_guard_front"
     entity.hass = MagicMock()
     entity.hass.async_create_background_task.side_effect = lambda coro, _: coro.close()
@@ -157,8 +158,20 @@ async def test_relay_passes_answer_and_candidates() -> None:
     socket.__aiter__.return_value = messages
     entity._sessions["session"] = (socket, "")
     send_message = MagicMock()
-    await entity._relay("session", socket, send_message)
-    assert send_message.call_count == 2
+    # Recorded as their fields, as Home Assistant's message types may be mocked
+    with (
+        patch.object(camera, "WebRTCAnswer", lambda sdp: ("answer", sdp)),
+        patch.object(camera, "WebRTCCandidate", lambda init: ("candidate", init)),
+    ):
+        await entity._relay("session", socket, send_message)
+    answer, (kind, candidate) = (c.args[0] for c in send_message.call_args_list)
+    assert answer == ("answer", "v=0")
+    assert kind == "candidate"
+    assert (candidate.candidate, candidate.sdp_mid, candidate.sdp_m_line_index) == (
+        "c",
+        "0",
+        0,
+    )
     assert "session" not in entity._sessions
     socket.close.assert_awaited_once()
 
@@ -169,12 +182,14 @@ class TranslatedError(Exception):
     def __init__(self, **kwargs: Any) -> None:
         super().__init__()
         self.translation_key = kwargs.get("translation_key")
+        self.translation_placeholders = kwargs.get("translation_placeholders")
 
 
 def entity_starting(start: Any) -> camera.RivianGearGuardCamera:
     """A front camera whose stream start runs `start`."""
     entity = object.__new__(camera.RivianGearGuardCamera)
     entity._camera, entity._sessions, entity._pending = "front", {}, {}
+    entity.vehicle_cameras = [entity]
     entity.entity_id = "camera.gear_guard_front"
     entity.hass = MagicMock()
     entity.hass.async_create_background_task.side_effect = lambda coro, _: coro.close()
@@ -182,8 +197,8 @@ def entity_starting(start: Any) -> camera.RivianGearGuardCamera:
     return entity
 
 
-async def test_refused_stream_fails_at_once() -> None:
-    """A stream the vehicle refuses fails without waiting or retrying."""
+async def test_failed_stream_start_fails_at_once() -> None:
+    """A start Rivian's API fails is raised without waiting or retrying."""
     entity = entity_starting(
         AsyncMock(side_effect=camera.RivianApiException("refused"))
     )
@@ -194,6 +209,18 @@ async def test_refused_stream_fails_at_once() -> None:
         await entity.async_handle_async_webrtc_offer("v=0", "session", MagicMock())
     assert err.value.translation_key == "live_stream_failed"
     assert entity.coordinator.start_gear_guard_live_stream.await_count == 1
+    assert not entity._pending
+
+
+async def test_refused_stream_fails() -> None:
+    """A start that returns no stream configuration is refused."""
+    entity = entity_starting(AsyncMock(return_value=None))
+    with (
+        patch.object(camera, "HomeAssistantError", TranslatedError),
+        pytest.raises(TranslatedError) as err,
+    ):
+        await entity.async_handle_async_webrtc_offer("v=0", "session", MagicMock())
+    assert err.value.translation_key == "live_stream_refused"
     assert not entity._pending
 
 
@@ -220,12 +247,13 @@ async def test_viewer_closed_while_starting() -> None:
     entity.hass.async_create_background_task.assert_not_called()
 
 
-async def test_failed_offer_closes_the_socket() -> None:
+@pytest.mark.parametrize(
+    "error", [camera.ClientError("reset"), TimeoutError()], ids=["reset", "timeout"]
+)
+async def test_failed_offer_closes_the_socket(error: Exception) -> None:
     """A socket that fails before the relay starts is closed, freeing the stream."""
     entity = entity_starting(AsyncMock(return_value={"endpoint": "wss://kinesis"}))
-    socket = MagicMock(
-        send_str=AsyncMock(side_effect=camera.ClientError("reset")), close=AsyncMock()
-    )
+    socket = MagicMock(send_str=AsyncMock(side_effect=error), close=AsyncMock())
     with (
         patch.object(
             camera,
@@ -239,6 +267,63 @@ async def test_failed_offer_closes_the_socket() -> None:
     assert err.value.translation_key == "live_stream_unreachable"
     socket.close.assert_awaited_once()
     assert not entity._sessions and not entity._pending
+
+
+async def test_one_viewer_per_vehicle() -> None:
+    """Another camera of a vehicle that's streaming is refused before it starts."""
+    rear = entity_starting(AsyncMock())
+    front = entity_starting(AsyncMock())
+    rear.vehicle_cameras = front.vehicle_cameras = [front, rear]
+    front._sessions["session"] = (MagicMock(), "")
+    with (
+        patch.object(camera, "HomeAssistantError", TranslatedError),
+        pytest.raises(TranslatedError) as err,
+    ):
+        await rear.async_handle_async_webrtc_offer("v=0", "other", MagicMock())
+    assert err.value.translation_key == "live_stream_open"
+    rear.coordinator.start_gear_guard_live_stream.assert_not_awaited()
+
+
+async def test_failed_connection_hides_the_signed_endpoint() -> None:
+    """The endpoint's signed URL isn't shown in the error."""
+    entity = entity_starting(
+        AsyncMock(return_value={"endpoint": "wss://kinesis/?X-Amz-Signature=secret"})
+    )
+    failure = camera.ClientResponseError(
+        MagicMock(real_url="wss://kinesis/?X-Amz-Signature=secret"),
+        (),
+        status=403,
+        message="Forbidden",
+    )
+    with (
+        patch.object(
+            camera,
+            "async_get_clientsession",
+            return_value=MagicMock(ws_connect=AsyncMock(side_effect=failure)),
+        ),
+        patch.object(camera, "HomeAssistantError", TranslatedError),
+        pytest.raises(TranslatedError) as err,
+    ):
+        await entity.async_handle_async_webrtc_offer("v=0", "session", MagicMock())
+    assert err.value.translation_placeholders == {"error": "403 Forbidden"}
+
+
+@pytest.mark.parametrize("viewer_closed", [False, True])
+async def test_signaling_closed_before_the_answer(viewer_closed: bool) -> None:
+    """The viewer is told the stream failed, unless it closed the stream itself."""
+    entity = object.__new__(camera.RivianGearGuardCamera)
+    entity._pending = {}
+    socket = MagicMock(close=AsyncMock())
+    socket.__aiter__.return_value = []
+    entity._sessions = {} if viewer_closed else {"session": (socket, "")}
+    send_message = MagicMock()
+
+    await entity._relay("session", socket, send_message)
+
+    if viewer_closed:
+        send_message.assert_not_called()
+    else:
+        assert isinstance(send_message.call_args.args[0], camera.WebRTCError)
 
 
 def test_available_when_parked_regardless_of_control_zones() -> None:
@@ -261,3 +346,35 @@ async def test_placeholder_image() -> None:
     )
     image = await entity.async_camera_image()
     assert image is not None and image.startswith(b"\x89PNG")
+
+
+async def test_removal_closes_streams_that_end_as_they_close() -> None:
+    """A stream whose relay removes its session as it closes doesn't stop removal."""
+    entity = object.__new__(camera.RivianGearGuardCamera)
+    entity._pending = {}
+    entity._sessions = {}
+
+    def closing(session_id: str) -> MagicMock:
+        async def close() -> None:
+            # like the relay ending once its socket closes
+            entity._sessions.pop(session_id, None)
+
+        return MagicMock(close=AsyncMock(side_effect=close))
+
+    sockets = {session_id: closing(session_id) for session_id in ("a", "b")}
+    entity._sessions = {
+        session_id: (socket, "") for session_id, socket in sockets.items()
+    }
+
+    with patch.object(
+        camera.RivianVehicleEntity,
+        "async_will_remove_from_hass",
+        AsyncMock(),
+        create=True,
+    ) as parent:
+        await entity.async_will_remove_from_hass()
+
+    for socket in sockets.values():
+        socket.close.assert_awaited_once()
+    assert entity._sessions == {}
+    parent.assert_awaited_once()

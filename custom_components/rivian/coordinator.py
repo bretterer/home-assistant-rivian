@@ -4,12 +4,13 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 import asyncio
-from collections.abc import Awaitable, Callable, Coroutine
+from collections.abc import Awaitable, Callable, Collection, Coroutine
 import contextlib
 from dataclasses import dataclass
 from datetime import UTC, datetime, time as dt_time, timedelta
 from functools import partial
 import logging
+import math
 import time
 from typing import Any, Generic, TypeVar
 import uuid
@@ -67,6 +68,7 @@ from .const import (
     PRECONDITION_LEAD_MINUTES_MAXIMUM,
     PRECONDITION_LEAD_MINUTES_MINIMUM,
     PRECONDITION_SCHEDULE_NAME,
+    RESTORED_FIELDS,
     VEHICLE_STATE_API_FIELDS,
     WEEK_DAYS_ORDERED,
 )
@@ -75,9 +77,11 @@ from .helpers import (
     departure_mutation_succeeded,
     departure_schedule_to_input,
     departure_schedules_from_message,
+    has_departure_schedules,
     redact,
     schedule_cabin_temperature,
 )
+from .saved_state import SavedVehicleState
 
 _LOGGER = logging.getLogger(__name__)
 T = TypeVar("T", bound=dict[str, Any] | list[dict[str, Any]])
@@ -119,14 +123,45 @@ DEPARTURE_REFRESH_TIMEOUT = 10
 # How long an empty schedule list after schedules is held back, as Rivian can send
 # one just before the full list; it's used if no other list arrives by then
 DEPARTURE_EMPTY_LIST_HOLD = 5
+# A failed departure schedule feed is subscribed to again after this many seconds,
+# doubling up to the most. Not left to the refresh, which the vehicle's pushed
+# updates keep putting off while it's awake
+DEPARTURE_RETRY_MIN = 60
+DEPARTURE_RETRY_MAX = 15 * 60
 # How long after its departure a temporary precondition schedule counts as current,
 # before it's deleted so its next weekly occurrence never fires
 PRECONDITION_CLEANUP_GRACE_SECONDS = 2 * 60
 # How soon cleanup runs again after a deletion failed
 PRECONDITION_RETRY_SECONDS = 5 * 60
+# Tire pressures (bar) reported by Parallax. Now and then all four come as
+# 6.38 bar, marked valid (#399): the "not available" fill value (0xFF in
+# 0.025 bar steps), far above what any R1 or R2 tire runs at. A pressure over
+# MAX_PLAUSIBLE_TIRE_PRESSURE is dropped, keeping the previous one
+TIRE_PRESSURE_FIELDS = frozenset(
+    {
+        "tirePressureFrontLeft",
+        "tirePressureFrontRight",
+        "tirePressureRearLeft",
+        "tirePressureRearRight",
+    }
+)
+MAX_PLAUSIBLE_TIRE_PRESSURE = 6
 # Max age of a navigation location fix to use (trip_progress resends its last
 # fix long after navigation ends)
 NAVIGATION_FIX_MAX_AGE = timedelta(minutes=5)
+# Fastest believable speed in a position fix, in m/s (~157 mph): faster than any
+# R1 or R2 can go. A fix now and then carries an impossible speed (#397), which
+# would otherwise stay in the speed sensor's statistics as the day's maximum
+MAX_PLAUSIBLE_SPEED = 70
+# A navigation fix's speed is also checked against the distance from the one
+# before, if that's at most NAVIGATION_SPEED_CHECK_INTERVAL older (#397 saw
+# 48 m/s between fixes ~5 s apart in slow city driving): reaching that speed
+# by the fix, accelerating no faster than MAX_ACCELERATION (m/s², a little over
+# an R1 Quad's 0-60 mph), takes a minimum distance, less a margin for position
+# noise (NAVIGATION_SPEED_CHECK_MARGIN, in meters)
+NAVIGATION_SPEED_CHECK_INTERVAL = timedelta(seconds=15)
+MAX_ACCELERATION = 11
+NAVIGATION_SPEED_CHECK_MARGIN = 20
 # Fields set from the newest position fix (GNSS or navigation)
 GNSS_FIX_FIELDS = ("gnssLocation", "gnssSpeed", "gnssBearing")
 # GraphQL sends a position fix every few seconds while driving, where Parallax's
@@ -134,6 +169,14 @@ GNSS_FIX_FIELDS = ("gnssLocation", "gnssSpeed", "gnssBearing")
 # own: if Rivian stops accepting the field, only that subscription fails (with an
 # error message, and no data) and everything else carries on
 GRAPHQL_LOCATION_FIELDS = {"gnssLocation"}
+# Mean Earth radius, for the distances between position fixes in debug logs
+EARTH_RADIUS_METERS = 6_371_000
+# While navigation's position fixes (every ~5 seconds) keep coming, they set the
+# position alone. On an R2 (software 2026.41.0), dynamics.vehicle.gnss's fix often
+# arrives ~10 seconds late, and GraphQL resends that same position stamped with
+# the time it sends it, so it looks newer than navigation's fix and would move
+# the tracker back
+NAVIGATION_FIX_LIVE = timedelta(seconds=30)
 # Updates are stale after this long without either any message (the client
 # resubscribes after a minute without one, and the subscriptions resend their
 # snapshot, so a working connection never goes this long), or, while awake,
@@ -152,7 +195,7 @@ class RivianDataUpdateCoordinator(DataUpdateCoordinator[T], ABC, Generic[T]):
 
     config_entry: RivianConfigEntry
     key: str
-    _update_interval_seconds = 30
+    _base_interval_seconds = 30
     _error_count = 0
 
     def __init__(
@@ -165,8 +208,8 @@ class RivianDataUpdateCoordinator(DataUpdateCoordinator[T], ABC, Generic[T]):
             config_entry=config_entry,
             name=DOMAIN,
             update_interval=(
-                timedelta(seconds=self._update_interval_seconds)
-                if self._update_interval_seconds
+                timedelta(seconds=self._base_interval_seconds)
+                if self._base_interval_seconds
                 else None
             ),
             always_update=False,
@@ -176,15 +219,16 @@ class RivianDataUpdateCoordinator(DataUpdateCoordinator[T], ABC, Generic[T]):
     def _set_update_interval(self, seconds: float | None = None) -> None:
         """Set the update interval or calculate new one based on errors."""
         if not seconds:
-            seconds = min(self._update_interval_seconds * 2**self._error_count, 900)
-        if self._update_interval_seconds != seconds:
-            refresh = self.update_interval and self._update_interval_seconds > seconds
+            seconds = min(self._base_interval_seconds * 2**self._error_count, 900)
+        # compared with the interval in use, which can be set apart from the usual
+        current = (
+            self.update_interval.total_seconds()
+            if self.update_interval
+            else self._base_interval_seconds
+        )
+        if current != seconds:
             self.update_interval = timedelta(seconds=seconds)
-            if refresh and self.data:
-                task = self.async_request_refresh()
-                self.config_entry.async_create_task(self.hass, task)
-            else:
-                self._schedule_refresh()
+            self._schedule_refresh()
             _LOGGER.info("Polling set to %s seconds", seconds)
 
     async def _async_update_data(self) -> T:
@@ -221,7 +265,9 @@ class RivianDataUpdateCoordinator(DataUpdateCoordinator[T], ABC, Generic[T]):
             await self.api.close()
             raise ConfigEntryAuthFailed from err
         except RivianApiException as ex:
-            _LOGGER.error("Rivian api exception: %s", ex, exc_info=1)
+            # An error Rivian returned, such as a brief outage: one line, as
+            # the traceback says nothing more
+            _LOGGER.warning("Rivian api exception: %s", ex)
         except Exception as ex:  # pylint: disable=broad-except
             _LOGGER.error(
                 "Unknown Exception while updating Rivian data: %s", ex, exc_info=1
@@ -245,7 +291,7 @@ class ChargingCoordinator(RivianDataUpdateCoordinator[dict[str, Any]]):
     messages decoded by the VehicleCoordinator; it never polls.
     """
 
-    _update_interval_seconds = 0  # disabled - data is pushed via Parallax
+    _base_interval_seconds = 0  # disabled - data is pushed via Parallax
 
     def __init__(
         self,
@@ -309,7 +355,7 @@ class DriverKeyCoordinator(RivianDataUpdateCoordinator[dict[str, Any]]):
     """Drivers/keys data update coordinator for Rivian."""
 
     key = "getVehicle"
-    _update_interval_seconds = 15 * 60  # 15 minutes
+    _base_interval_seconds = 15 * 60  # 15 minutes
 
     def __init__(
         self,
@@ -325,6 +371,21 @@ class DriverKeyCoordinator(RivianDataUpdateCoordinator[dict[str, Any]]):
     async def _fetch_data(self) -> ClientResponse:
         """Fetch the data."""
         return await self.api.get_drivers_and_keys(vehicle_id=self.vehicle_id)
+
+    @callback
+    def async_set_poll_interval(self, seconds: float | None) -> None:
+        """Poll every `seconds`, or at the usual interval with None.
+
+        Errors still back off from it, as from the usual interval.
+        """
+        if seconds:
+            self._base_interval_seconds = seconds
+        else:
+            self.__dict__.pop("_base_interval_seconds", None)
+        self.update_interval = timedelta(
+            seconds=min(self._base_interval_seconds * 2**self._error_count, 900)
+        )
+        self._schedule_refresh()
 
     def get_device_details(self, identity_id: str) -> dict[str, Any] | None:
         """Get the details of a device."""
@@ -381,7 +442,9 @@ class UserCoordinator(RivianDataUpdateCoordinator[dict[str, Any]]):
         return {
             vehicle["id"]: vehicle["vehicle"]
             | {
-                "name": vehicle["name"],
+                # a vehicle without a nickname has no name: shown by its model,
+                # as its device is
+                "name": vehicle.get("name") or vehicle["vehicle"].get("model"),
                 "supported_features": [
                     supported_feature.get("name")
                     for supported_feature in vehicle.get("vehicle", {})
@@ -394,6 +457,41 @@ class UserCoordinator(RivianDataUpdateCoordinator[dict[str, Any]]):
             }
             for vehicle in self.data["vehicles"]
         }
+
+
+def position_offset(
+    origin: dict[str, Any], fix: dict[str, Any], bearing: float | None
+) -> tuple[float, float | None]:
+    """Return how far a fix is from another, and how far ahead along a bearing.
+
+    In meters; the distance ahead is negative for a fix behind ``origin``, and
+    None without a bearing. An equirectangular approximation, which is close
+    enough for fixes seconds apart.
+    """
+    north = math.radians(fix["latitude"] - origin["latitude"]) * EARTH_RADIUS_METERS
+    # wrapped into [-180, 180), for fixes on either side of the 180° meridian
+    longitude = (fix["longitude"] - origin["longitude"] + 180) % 360 - 180
+    east = (
+        math.radians(longitude)
+        * EARTH_RADIUS_METERS
+        * math.cos(math.radians(origin["latitude"]))
+    )
+    distance = math.hypot(north, east)
+    if bearing is None:
+        return distance, None
+    heading = math.radians(bearing)
+    return distance, north * math.cos(heading) + east * math.sin(heading)
+
+
+def min_distance_for_speed(speed: float, seconds: float) -> float:
+    """Return the least distance in meters to be going `speed` m/s after `seconds`.
+
+    The least is from accelerating at MAX_ACCELERATION as late as possible, from
+    a stop if there isn't time to have been moving before.
+    """
+    if speed <= MAX_ACCELERATION * seconds:
+        return speed**2 / (2 * MAX_ACCELERATION)
+    return speed * seconds - MAX_ACCELERATION * seconds**2 / 2
 
 
 def precondition_departure(now: datetime, lead_minutes: int) -> datetime:
@@ -410,6 +508,14 @@ def precondition_departure(now: datetime, lead_minutes: int) -> datetime:
     if depart.second or depart.microsecond:
         depart = depart.replace(second=0, microsecond=0) + timedelta(minutes=1)
     return depart.astimezone(zone) if zone else depart
+
+
+def _parse_time(value: str) -> datetime | None:
+    """Parse a reported time, or None if it isn't a valid one."""
+    try:
+        return dt_util.parse_datetime(value)
+    except ValueError:  # well formatted, but not a real time
+        return None
 
 
 def is_precondition_schedule(schedule: dict[str, Any]) -> bool:
@@ -465,7 +571,7 @@ class VehicleCoordinator(RivianDataUpdateCoordinator[dict[str, Any]]):
     """Vehicle data update coordinator for Rivian."""
 
     key = "vehicleState"
-    _update_interval_seconds = 15 * 60  # 15 minutes
+    _base_interval_seconds = 15 * 60  # 15 minutes
 
     def __init__(
         self,
@@ -473,10 +579,24 @@ class VehicleCoordinator(RivianDataUpdateCoordinator[dict[str, Any]]):
         config_entry: ConfigEntry,
         client: Rivian,
         vehicle_id: str,
+        model: str,
+        supported_features: Collection[str] | None = None,
+        saved_state: SavedVehicleState | None = None,
     ) -> None:
         """Initialize the coordinator."""
         super().__init__(hass=hass, config_entry=config_entry, client=client)
         self.vehicle_id = vehicle_id
+        self.model = model
+        # The last reported values of RESTORED_FIELDS, kept across restarts
+        self._saved_state = saved_state
+        self._restored = False
+        # Fields showing a saved value the vehicle hasn't reported since
+        self.assumed_fields: set[str] = set()
+        # Without them, departure schedules aren't subscribed to and the actions
+        # that use them are refused
+        self.supports_departure_schedules = has_departure_schedules(
+            model, supported_features
+        )
         self.charging_coordinator = ChargingCoordinator(
             hass=hass, config_entry=config_entry, client=client, vehicle_id=vehicle_id
         )
@@ -493,6 +613,17 @@ class VehicleCoordinator(RivianDataUpdateCoordinator[dict[str, Any]]):
         # Time of the fix gnssSpeed and gnssBearing last came from, which can be
         # older than gnssLocation's when GraphQL's fix is the newer position
         self._motion_fix_time: datetime | None = None
+        # Time of the fix gnssSpeed last came from: older than _motion_fix_time
+        # when the newer fix's speed was ignored as impossible
+        self._speed_fix_time: datetime | None = None
+        # Which source the shown position came from, for the debug logs
+        self._location_source: str | None = None
+        # The newest navigation fix's time, and when it arrived; trip_progress
+        # resends its last fix after navigation ends, which doesn't count
+        self._navigation_fix_time: datetime | None = None
+        self._navigation_fix_received: datetime | None = None
+        # The newest navigation fix's position, to check the next one's speed
+        self._navigation_fix_location: dict[str, Any] | None = None
         self._awake = asyncio.Event()
         # When any message last arrived, and the newest time the vehicle reported
         self._last_message: datetime | None = None
@@ -503,6 +634,11 @@ class VehicleCoordinator(RivianDataUpdateCoordinator[dict[str, Any]]):
         self._subscribe_failures = 0
         # Bumped by each climate hold request, so an older one isn't sent again
         self._climate_hold_request = 0
+        self._climate_hold_requested = False
+        # Counts starts only, which a stop gives way to
+        self._climate_hold_starts = 0
+        # Stops still being sent, which a newer start can take over
+        self._climate_hold_stops = 0
         # All of the vehicle's charging schedules (entities manage the first);
         # None until fetched successfully
         self._charging_schedules: list[dict[str, Any]] | None = None
@@ -530,6 +666,8 @@ class VehicleCoordinator(RivianDataUpdateCoordinator[dict[str, Any]]):
         self._empty_list_hold: CALLBACK_TYPE | None = None
         self._departure_subscription = 0
         self._departure_failure_logged = False
+        self._departure_retry: CALLBACK_TYPE | None = None
+        self._departure_retry_delay = DEPARTURE_RETRY_MIN
         # the in-flight reconcile task, tracked so overlapping schedules collapse into one
         # and a pending pass can be cancelled cleanly on shutdown
         self._reconcile_task: asyncio.Task[None] | None = None
@@ -641,6 +779,7 @@ class VehicleCoordinator(RivianDataUpdateCoordinator[dict[str, Any]]):
 
     async def create_departure_schedule(self, schedule: dict[str, Any]) -> None:
         """Create a departure schedule via Rivian API mutation."""
+        self._require_departure_support()
         async with self._departure_lock:
             await self._departure_schedule_mutation(
                 "createDepartureSchedule",
@@ -648,15 +787,27 @@ class VehicleCoordinator(RivianDataUpdateCoordinator[dict[str, Any]]):
             )
 
     async def update_departure_schedule(
-        self, schedule_id: str, changes: dict[str, Any]
-    ) -> None:
-        """Update a departure schedule via Rivian API mutation."""
+        self,
+        schedule_id: str,
+        changes: dict[str, Any],
+        only_if: Callable[[dict[str, Any]], bool] | None = None,
+    ) -> bool:
+        """Update a departure schedule via Rivian API mutation.
+
+        ``only_if`` is checked against the schedule as it stands just before, under
+        the lock; unless it returns True, or the schedule is gone, it isn't updated.
+        Returns whether it was.
+        """
+        self._require_departure_support()
         # hold the lock across read, merge and send so a concurrent mutation cannot
         # merge its own changes against a now-stale cached schedule
         async with self._departure_lock:
             await self._ensure_fresh_departure_schedules()
             self._require_departure_schedules()
-            if not (current := self.get_departure_schedule(schedule_id)):
+            current = self.get_departure_schedule(schedule_id)
+            if only_if and not (current and only_if(current)):
+                return False
+            if not current:
                 raise ServiceValidationError(
                     translation_domain=DOMAIN,
                     translation_key="schedule_not_found",
@@ -669,6 +820,7 @@ class VehicleCoordinator(RivianDataUpdateCoordinator[dict[str, Any]]):
                     self.vehicle_id, schedule_id, schedule
                 ),
             )
+            return True
 
     async def delete_departure_schedule(
         self,
@@ -680,6 +832,7 @@ class VehicleCoordinator(RivianDataUpdateCoordinator[dict[str, Any]]):
         ``keep`` is checked against the schedule as it stands just before, under the
         lock; if it returns True, the schedule isn't deleted. Returns whether it was.
         """
+        self._require_departure_support()
         async with self._departure_lock:
             await self._ensure_fresh_departure_schedules()
             self._require_departure_schedules()
@@ -691,27 +844,43 @@ class VehicleCoordinator(RivianDataUpdateCoordinator[dict[str, Any]]):
                 )
             if keep and keep(schedule):
                 return False
-            # deleting the last schedule leaves an empty list, which is then real
-            self._expect_empty_schedules = self._departure_schedules == [schedule]
             try:
                 await self._departure_schedule_mutation(
                     "deleteDepartureSchedule",
                     self.api.delete_departure_schedule(self.vehicle_id, schedule_id),
+                    # deleting the last schedule leaves an empty list, which is
+                    # then real
+                    expect_empty=self._departure_schedules == [schedule],
                 )
             finally:
                 self._expect_empty_schedules = False
             return True
 
     async def _departure_schedule_mutation(
-        self, key: str, request: Coroutine[Any, Any, ClientResponse]
+        self,
+        key: str,
+        request: Coroutine[Any, Any, ClientResponse],
+        *,
+        expect_empty: bool = False,
     ) -> None:
-        """Run a departure schedule mutation and refresh the schedules."""
+        """Run a departure schedule mutation and refresh the schedules.
+
+        With ``expect_empty``, an empty list is taken as real once Rivian has
+        accepted the mutation, not while it's pending, as one can come and go then.
+        """
         try:
             response = await request
-            data = await response.json()
-        except (ClientError, TimeoutError, ValueError) as err:
-            # Such as an error page instead of JSON, after which Rivian may still
-            # have applied it
+            if not isinstance(data := await response.json(), dict):
+                raise TypeError("no JSON object")
+        except (
+            ClientError,
+            TimeoutError,
+            ValueError,
+            TypeError,
+            AttributeError,
+        ) as err:
+            # Such as an error page or empty body instead of JSON, which the client
+            # can fail on reading itself, after which Rivian may still have applied it
             raise HomeAssistantError(
                 translation_domain=DOMAIN,
                 translation_key="schedule_unconfirmed",
@@ -750,6 +919,9 @@ class VehicleCoordinator(RivianDataUpdateCoordinator[dict[str, Any]]):
             # merging stale data. Only an authoritative payload (in
             # _process_departure_schedules) clears the flag.
             self._departure_stale = True
+            # nor is an empty list held from before or during it: refused, it's not
+            # real, and accepted, the refresh replaces it
+            self._cancel_empty_list_hold()
         if (succeeded := departure_mutation_succeeded(data, key)) is not True:
             # Only an explicit failure means nothing was written; no result, such
             # as partial data with an error, may follow a write that took effect
@@ -762,6 +934,7 @@ class VehicleCoordinator(RivianDataUpdateCoordinator[dict[str, Any]]):
                 ),
                 translation_placeholders={"action": key, "reason": str(redact(data))},
             )
+        self._expect_empty_schedules = expect_empty
         # clear before resubscribing: the refreshed list often arrives during the
         # resubscribe itself, and clearing afterwards would discard that signal
         self._departure_refreshed.clear()
@@ -777,6 +950,15 @@ class VehicleCoordinator(RivianDataUpdateCoordinator[dict[str, Any]]):
             _LOGGER.debug("Timed out waiting for refreshed schedules after %s", key)
         except Exception as err:  # noqa: BLE001
             _LOGGER.debug("Unable to refresh schedules after %s: %s", key, err)
+
+    def _require_departure_support(self) -> None:
+        """Raise if the vehicle's model has no departure schedules, like the R2."""
+        if not self.supports_departure_schedules:
+            raise ServiceValidationError(
+                translation_domain=DOMAIN,
+                translation_key="departure_schedules_unsupported",
+                translation_placeholders={"model": self.model},
+            )
 
     def _require_departure_schedules(self) -> None:
         """Raise if the schedules haven't arrived, as none can be found then."""
@@ -813,13 +995,20 @@ class VehicleCoordinator(RivianDataUpdateCoordinator[dict[str, Any]]):
 
         ``force`` tears down and re-establishes an existing subscription to pull a
         fresh list (used after a mutation); otherwise an active subscription is left
-        in place and only a missing one is (re)established.
+        in place and only a missing one is (re)established. Not for models without
+        departure schedules, which Rivian never sends a list for.
         """
+        if not self.supports_departure_schedules:
+            return
         async with self._departure_subscribe_lock:
             if self._unsub_departure_handler and not force:
                 return
             if unsub := self._unsub_departure_handler:
                 self._unsub_departure_handler = None
+                # Before awaiting: the old feed's held empty list can't end its
+                # hold during the await and count as the new feed's list
+                self._departure_subscription += 1
+                self._cancel_empty_list_hold()
                 await unsub()
             # an empty list held from the previous subscription isn't this one's
             self._cancel_empty_list_hold()
@@ -843,6 +1032,37 @@ class VehicleCoordinator(RivianDataUpdateCoordinator[dict[str, Any]]):
                     "Unable to subscribe to departure schedules for %s",
                     self.vehicle_id,
                 )
+                self._schedule_departure_retry()
+
+    @callback
+    def _schedule_departure_retry(self) -> None:
+        """Subscribe to the departure schedules again later, backing off."""
+        if self._departure_retry or self._shutting_down:
+            return
+        delay = self._departure_retry_delay
+        self._departure_retry_delay = min(delay * 2, DEPARTURE_RETRY_MAX)
+        self._departure_retry = async_call_later(
+            self.hass, delay, self._retry_departure_subscription
+        )
+
+    async def _retry_departure_subscription(self, _now: datetime) -> None:
+        """Subscribe to the departure schedules again, if still not subscribed."""
+        self._departure_retry = None
+        try:
+            await self._subscribe_departure_schedules()
+        except Exception as err:  # noqa: BLE001
+            _LOGGER.debug(
+                "Unable to subscribe to departure schedules for %s: %s",
+                self.vehicle_id,
+                err,
+            )
+            self._schedule_departure_retry()
+
+    @callback
+    def _cancel_departure_retry(self) -> None:
+        if self._departure_retry:
+            self._departure_retry()
+            self._departure_retry = None
 
     @callback
     def _departure_subscription_failed(
@@ -877,6 +1097,7 @@ class VehicleCoordinator(RivianDataUpdateCoordinator[dict[str, Any]]):
             self._departure_stale = True
             if unsub:
                 await unsub()
+            self._schedule_departure_retry()
 
     @callback
     def _process_departure_schedules(self, data: dict[str, Any]) -> None:
@@ -896,6 +1117,9 @@ class VehicleCoordinator(RivianDataUpdateCoordinator[dict[str, Any]]):
             "Vehicle %s departure schedules: %s", self.vehicle_id, redact(schedules)
         )
         self._departure_failure_logged = False
+        # the feed works again
+        self._cancel_departure_retry()
+        self._departure_retry_delay = DEPARTURE_RETRY_MIN
         if not schedules and not self._expect_empty_schedules:
             self._departure_stale = True
             self._departure_refreshed.clear()
@@ -975,36 +1199,43 @@ class VehicleCoordinator(RivianDataUpdateCoordinator[dict[str, Any]]):
         vehicle is near home); if they differ, the schedule fires at the wrong
         wall-clock time and may not precondition.
         """
+        self._require_departure_support()
         async with self._precondition_lock:
             # without the list, HA's current schedule can't be found to move, so
             # another would be created
             self._require_departure_schedules()
-            if self._departure_stale:
-                # one predating HA's own change could also create a second
-                async with self._departure_lock:
-                    await self._ensure_fresh_departure_schedules()
-            repeats_weekly, comfort = self._precondition_request(
-                lead_minutes, temperature
-            )
-            changes = {
-                "isEnabled": True,
-                "repeatsWeekly": repeats_weekly,
-                "departureSettings": {"comfortSettings": comfort},
-            }
             # under the cleanup lock, so cleanup can't delete the schedule this
             # picks as current before it's moved
             async with self._precondition_cleanup_lock:
+                if self._departure_stale:
+                    # one predating HA's own change, or a cleanup's that didn't
+                    # confirm while this waited, could also create a second
+                    async with self._departure_lock:
+                        await self._ensure_fresh_departure_schedules()
+                # once the waits are over, so they don't shorten the lead
+                repeats_weekly, comfort = self._precondition_request(
+                    lead_minutes, temperature
+                )
+                changes = {
+                    "isEnabled": True,
+                    "repeatsWeekly": repeats_weekly,
+                    "departureSettings": {"comfortSettings": comfort},
+                }
                 now = time.time()
-                if current := next(
-                    (
+
+                def still_current(schedule: dict[str, Any]) -> bool:
+                    # not renamed, or moved, by a change that was pending
+                    return is_precondition_schedule(
                         schedule
-                        for schedule in self._precondition_schedules()
-                        if precondition_current_departure(schedule, now)
-                    ),
+                    ) and precondition_current_departure(schedule, now)
+
+                current = next(
+                    (s for s in self._precondition_schedules() if still_current(s)),
                     None,
+                )
+                if not current or not await self.update_departure_schedule(
+                    current["id"], changes, only_if=still_current
                 ):
-                    await self.update_departure_schedule(current["id"], changes)
-                else:
                     await self.create_departure_schedule(
                         deep_merge(
                             DEFAULT_DEPARTURE_SCHEDULE,
@@ -1092,11 +1323,15 @@ class VehicleCoordinator(RivianDataUpdateCoordinator[dict[str, Any]]):
             # rechecked as it stands just before deleting, such as moved in the app
             return precondition_current_departure(schedule, time.time()) is not None
 
+        def keep(schedule: dict[str, Any]) -> bool:
+            # nor delete one renamed in the app meanwhile, which is no longer HA's
+            return not is_precondition_schedule(schedule) or still_current(schedule)
+
         for schedule in self._precondition_schedules():
             if still_current(schedule):
                 continue
             try:
-                await self.delete_departure_schedule(schedule["id"], keep=still_current)
+                await self.delete_departure_schedule(schedule["id"], keep=keep)
             except Exception as err:  # noqa: BLE001
                 # Retried soon; if it's gone, the next list won't have it
                 self._precondition_cleanup_failed = True
@@ -1184,6 +1419,7 @@ class VehicleCoordinator(RivianDataUpdateCoordinator[dict[str, Any]]):
                     "Timed out waiting for initial vehicle data after "
                     f"{INITIAL_UPDATE_TIMEOUT}s"
                 ) from err
+            self._restore_saved_fields()
             await self._subscribe_location()
 
             # the websocket was just (re)established; refresh the departure feed too
@@ -1342,8 +1578,51 @@ class VehicleCoordinator(RivianDataUpdateCoordinator[dict[str, Any]]):
             self._precondition_timer()
             self._precondition_timer = None
         self._cancel_empty_list_hold()
-        await self._unsubscribe(True)
+        self._cancel_departure_retry()
+        # the shared WebSocket is closed with the client, once all have stopped
+        await self._unsubscribe()
         return await super().async_shutdown()
+
+    @callback
+    def _restore_saved_fields(self) -> None:
+        """Show saved values for the fields Parallax's snapshot left out.
+
+        Only once, after the first subscribe: a field missing after a later one
+        was cleared since. They're assumed until the vehicle reports them.
+        """
+        if self._restored or not self._saved_state:
+            return
+        self._restored = True
+        current = self._current_data()
+        restored = {
+            key: value
+            for key, value in self._saved_state.get(self.vehicle_id).items()
+            if key in RESTORED_FIELDS
+            and key not in current
+            and isinstance(value, dict)
+            and value.get("value") is not None
+        }
+        if not restored:
+            return
+        self.assumed_fields |= restored.keys()
+        _LOGGER.debug(
+            "Vehicle %s fields restored until reported: %s",
+            self.vehicle_id,
+            redact(restored),
+        )
+        self.async_set_updated_data(current | restored)
+
+    def is_assumed(self, *keys: str) -> bool:
+        """Return True if any of the fields shows a saved value."""
+        return not self.assumed_fields.isdisjoint(keys)
+
+    def reported(self, key: str) -> Any | None:
+        """Get a value the vehicle reported, not one saved before a restart.
+
+        For deciding which controls to offer, which a saved value doesn't
+        change either way.
+        """
+        return None if key in self.assumed_fields else self.get(key)
 
     @callback
     def _process_parallax_data(self, data: dict[str, Any]) -> None:
@@ -1387,6 +1666,8 @@ class VehicleCoordinator(RivianDataUpdateCoordinator[dict[str, Any]]):
         cleared = {
             k for k in vehicle_keys & PARALLAX_NONE_CLEARS if clean[k] is None
         } & current.keys()
+        # Fields reported, even if unchanged, which are no longer assumed
+        reported = set(cleared)
         for k in vehicle_keys:
             if (value := clean[k]) is None:
                 value = PARALLAX_NONE_VALUES.get(k)
@@ -1394,6 +1675,15 @@ class VehicleCoordinator(RivianDataUpdateCoordinator[dict[str, Any]]):
                 str(value).lower() in INVALID_SENSOR_STATES
                 and not (value == "undefined" and k in PARALLAX_UNDEFINED_IS_VALID)
             ):
+                continue
+            reported.add(k)
+            if k in TIRE_PRESSURE_FIELDS and value > MAX_PLAUSIBLE_TIRE_PRESSURE:
+                _LOGGER.debug(
+                    "Vehicle %s %s of %s bar ignored as impossible",
+                    self.vehicle_id,
+                    k,
+                    value,
+                )
                 continue
             if k == "gnssLocation":
                 if current.get(k) != value:
@@ -1405,6 +1695,14 @@ class VehicleCoordinator(RivianDataUpdateCoordinator[dict[str, Any]]):
             vehicle_updates[k] = {"value": value}
             if timestamp:
                 vehicle_updates[k]["timeStamp"] = timestamp.isoformat()
+        confirmed = self.assumed_fields & reported
+        self.assumed_fields -= confirmed
+        if self._saved_state:
+            self._saved_state.async_update(
+                self.vehicle_id,
+                {k: v for k, v in vehicle_updates.items() if k in RESTORED_FIELDS},
+                removed=cleared & RESTORED_FIELDS,
+            )
         if vehicle_updates or cleared:
             self._process_state_changes(vehicle_updates)
             kept = {k: v for k, v in current.items() if k not in cleared}
@@ -1414,6 +1712,9 @@ class VehicleCoordinator(RivianDataUpdateCoordinator[dict[str, Any]]):
                 px.get("rvm"),
                 redact(clean),
             )
+        elif confirmed:
+            # Reported unchanged: the value stays, but is no longer assumed
+            self.async_update_listeners()
 
     @callback
     def _process_new_data(self, data: dict[str, Any]) -> None:
@@ -1426,7 +1727,7 @@ class VehicleCoordinator(RivianDataUpdateCoordinator[dict[str, Any]]):
         self._last_message = dt_util.utcnow()
         for item in vijson.values():
             if isinstance(item, dict) and isinstance(ts := item.get("timeStamp"), str):
-                self._note_report(dt_util.parse_datetime(ts))
+                self._note_report(_parse_time(ts))
         vehicle_info = self._build_vehicle_info_dict(vijson)
         self.async_set_updated_data(vehicle_info)
         self._error_count = 0
@@ -1449,7 +1750,7 @@ class VehicleCoordinator(RivianDataUpdateCoordinator[dict[str, Any]]):
         self._last_message = dt_util.utcnow()
         lat, lon = location.get("latitude"), location.get("longitude")
         fix_time = (
-            dt_util.parse_datetime(ts)
+            _parse_time(ts)
             if isinstance(ts := location.get("timeStamp"), str)
             else None
         )
@@ -1464,12 +1765,20 @@ class VehicleCoordinator(RivianDataUpdateCoordinator[dict[str, Any]]):
         self._note_report(fix_time)
         current = self._current_data()
         current_time = (current.get("gnssLocation") or {}).get("timeStamp")
+        location = {"latitude": lat, "longitude": lon, "timeStamp": fix_time}
+        if self._navigation_fix_live():
+            self._log_position_fix(
+                "GraphQL", location, shown=False, reason="navigating"
+            )
+            return
         if (
             isinstance(current_time, datetime)
             and current_time.tzinfo
             and fix_time <= current_time
         ):
+            self._log_position_fix("GraphQL", location, shown=False)
             return
+        self._log_position_fix("GraphQL", location, shown=True)
         self.async_set_updated_data(
             current
             | {
@@ -1507,15 +1816,27 @@ class VehicleCoordinator(RivianDataUpdateCoordinator[dict[str, Any]]):
         GraphQL's position fixes (_process_graphql_location) are often newer,
         but carry no speed or bearing, so those are compared with the fix they
         last came from rather than with the position's.
+
+        While navigation's fixes keep coming, they set the position alone: the
+        other sources' fix can be older than its time says, so a newer time
+        doesn't mean a newer position.
+
+        A speed over MAX_PLAUSIBLE_SPEED is dropped, keeping the previous one,
+        as is a navigation fix's speed too fast for the distance from the
+        navigation fix before (_speed_fits_distance).
         """
         fix = {k: clean.pop(k) for k in GNSS_FIX_FIELDS if k in clean}
+        source = "Parallax GNSS"
         lat, lon = clean.get("latitude"), clean.get("longitude")
+        navigation = False
+        fits_distance = True
         if (
             (fix_time := clean.get("locationTime"))
             and dt_util.utcnow() - fix_time <= NAVIGATION_FIX_MAX_AGE
             and lat is not None
             and lon is not None
         ):
+            source = "navigation"
             fix = {
                 "gnssLocation": {
                     "latitude": round(lat, 6),
@@ -1525,6 +1846,12 @@ class VehicleCoordinator(RivianDataUpdateCoordinator[dict[str, Any]]):
                 "gnssSpeed": round(clean.get("speed") or 0, 2),
                 "gnssBearing": round(clean.get("bearing") or 0, 1),
             }
+            navigation = True
+            if not self._navigation_fix_time or fix_time > self._navigation_fix_time:
+                fits_distance = self._speed_fits_distance(fix)
+                self._navigation_fix_time = fix_time
+                self._navigation_fix_received = dt_util.utcnow()
+                self._navigation_fix_location = fix["gnssLocation"]
         if not (location := fix.get("gnssLocation")):
             return
         new_time = location.get("timeStamp")
@@ -1533,14 +1860,115 @@ class VehicleCoordinator(RivianDataUpdateCoordinator[dict[str, Any]]):
             fix.pop("gnssBearing", None)
         elif new_time:
             self._motion_fix_time = new_time
+        if (speed := fix.get("gnssSpeed")) and (
+            not 0 <= speed <= MAX_PLAUSIBLE_SPEED or not fits_distance
+        ):
+            # Keeps the previous speed
+            del fix["gnssSpeed"]
+            _LOGGER.debug(
+                "Vehicle %s %s fix's speed of %s m/s ignored as impossible",
+                self.vehicle_id,
+                source,
+                speed,
+            )
+        elif "gnssSpeed" in fix and new_time:
+            self._speed_fix_time = new_time
         current = self._current_data().get("gnssLocation") or {}
-        if (
+        shown = not (
             (current_time := current.get("timeStamp"))
             and new_time
             and (new_time <= current_time)
-        ):
+        )
+        reason = "not newer"
+        if shown and not navigation and self._navigation_fix_live():
+            shown, reason = False, "navigating"
+        self._log_position_fix(source, location, shown=shown, reason=reason)
+        if not shown:
             del fix["gnssLocation"]
         clean.update(fix)
+
+    def _speed_fits_distance(self, fix: dict[str, Any]) -> bool:
+        """Return whether a navigation fix's speed fits how far it moved.
+
+        That is, from the navigation fix before, if that's recent: going that
+        fast by the fix takes at least min_distance_for_speed, give or take
+        NAVIGATION_SPEED_CHECK_MARGIN.
+        """
+        location = fix["gnssLocation"]
+        if not (previous := self._navigation_fix_location):
+            return True
+        interval = location["timeStamp"] - previous["timeStamp"]
+        if not timedelta(0) < interval <= NAVIGATION_SPEED_CHECK_INTERVAL:
+            return True
+        distance, _ = position_offset(previous, location, None)
+        least = min_distance_for_speed(fix["gnssSpeed"], interval.total_seconds())
+        return distance + NAVIGATION_SPEED_CHECK_MARGIN >= least
+
+    def _navigation_fix_live(self) -> bool:
+        """Return whether navigation's fixes are still coming.
+
+        That is, whether one with a newer time arrived in the last
+        NAVIGATION_FIX_LIVE.
+        """
+        received = self._navigation_fix_received
+        return bool(received and dt_util.utcnow() - received <= NAVIGATION_FIX_LIVE)
+
+    def _log_position_fix(
+        self,
+        source: str,
+        location: dict[str, Any],
+        *,
+        shown: bool,
+        reason: str = "not newer",
+    ) -> None:
+        """Log a position fix against the one shown, to compare the sources' timing.
+
+        The position comes from Parallax's GNSS, navigation and GraphQL, the newest
+        fix shown, so when the tracker jumps or lags this shows each source's fix
+        times and where its fixes land. The position is only logged relative to
+        the shown fix, never as coordinates, as debug logs get posted in issues.
+        Called before a shown fix replaces the current one.
+        """
+        previous_source = self._location_source
+        if shown:
+            self._location_source = source
+        if not _LOGGER.isEnabledFor(logging.DEBUG):
+            return
+        fix_time = location.get("timeStamp")
+        current = self._current_data().get("gnssLocation") or {}
+        current_time = current.get("timeStamp")
+        details = [
+            f"from {fix_time.isoformat() if fix_time else 'an unknown time'}",
+        ]
+        if fix_time:
+            age = (dt_util.utcnow() - fix_time).total_seconds()
+            details.append(f"received {age:.1f} s later")
+        if fix_time and current_time:
+            newer = (fix_time - current_time).total_seconds()
+            details.append(
+                f"{newer:+.1f} s from the shown {previous_source or 'unknown'} fix"
+            )
+        if all(
+            isinstance(position.get(key), int | float)
+            for position in (location, current)
+            for key in ("latitude", "longitude")
+        ):
+            bearing = (self._current_data().get("gnssBearing") or {}).get("value")
+            distance, ahead = position_offset(
+                current,
+                location,
+                bearing if isinstance(bearing, int | float) else None,
+            )
+            details.append(f"{distance:.0f} m from it")
+            if ahead is not None:
+                details.append(f"{ahead:+.0f} m along its heading")
+        _LOGGER.debug(
+            "Vehicle %s %s position fix %s: %s",
+            self.vehicle_id,
+            source,
+            "shown" if shown else f"kept out ({reason})",
+            ", ".join(details),
+        )
 
     def _current_data(self) -> dict[str, Any]:
         """Return the current data, or the default vehicle state before any."""
@@ -1582,7 +2010,7 @@ class VehicleCoordinator(RivianDataUpdateCoordinator[dict[str, Any]]):
 
         return new_data
 
-    async def _unsubscribe(self, close_monitor: bool = False):
+    async def _unsubscribe(self) -> None:
         """Unsubscribe."""
         # Take the handles before awaiting, so overlapping calls unsubscribe once
         # and don't clear handles set by a newer subscription
@@ -1611,8 +2039,6 @@ class VehicleCoordinator(RivianDataUpdateCoordinator[dict[str, Any]]):
             self._departure_stale = True
             if unsub_departure:
                 await unsub_departure()
-        if close_monitor and (monitor := self.api._ws_monitor):
-            await monitor.close()
 
     def _note_report(self, reported: datetime | None) -> None:
         """Keep the newest time the vehicle reported data."""
@@ -1656,6 +2082,31 @@ class VehicleCoordinator(RivianDataUpdateCoordinator[dict[str, Any]]):
             return entity.get("value")
         return None
 
+    def gnss_error(self, component: str) -> float | None:
+        """Return Parallax's error estimate for a value from the fix shown.
+
+        `component` is a gnssError key: positionHorizontal (the location),
+        positionVertical (the altitude), speed or bearing. gnssError describes
+        Parallax's fix, while the location, speed and bearing come from the
+        newest fix from any source (Parallax, navigation or GraphQL), so the
+        estimate only applies while the value shown came from that same fix.
+        """
+        error = self.get("gnssError") if self.data else None
+        if not isinstance(error, dict) or not (fix_time := error.get("timeStamp")):
+            return None
+        if component == "positionHorizontal":
+            shown = (self._current_data().get("gnssLocation") or {}).get("timeStamp")
+        elif component == "speed":
+            shown = self._speed_fix_time
+        elif component == "bearing":
+            shown = self._motion_fix_time
+        else:
+            # The altitude only comes from Parallax's fix
+            shown = fix_time
+        if shown != fix_time:
+            return None
+        return error.get(component)
+
     def _phone_key(self) -> dict[str, str]:
         """Return the paired phone's key, as `send_parallax_command` takes it."""
         vehicle = self.config_entry.runtime_data.vehicles[self.vehicle_id]
@@ -1671,8 +2122,12 @@ class VehicleCoordinator(RivianDataUpdateCoordinator[dict[str, Any]]):
         payload: bytes = b"",
         *,
         command: VehicleCommand | None = None,
+        still_wanted: Callable[[], bool] | None = None,
     ) -> None:
         """Send a signed Parallax command and wait for the vehicle's result.
+
+        If `still_wanted` returns False once its result can be followed, just
+        before sending, it isn't sent.
 
         A released side bin that doesn't clear its latch reports a timeout though
         it opened, so for those `command`s that's logged instead of raised.
@@ -1693,8 +2148,10 @@ class VehicleCoordinator(RivianDataUpdateCoordinator[dict[str, Any]]):
         unsubscribe = await self.api.subscribe_for_parallax_command_state(
             self.vehicle_id, command_id, on_state
         )
-        _LOGGER.debug("Sending %s over Parallax, command %s", rvm, command_id)
         try:
+            if still_wanted and not still_wanted():
+                return
+            _LOGGER.debug("Sending %s over Parallax, command %s", rvm, command_id)
             if not await self.api.send_parallax_command(
                 self.vehicle_id,
                 rvm,
@@ -1707,18 +2164,22 @@ class VehicleCoordinator(RivianDataUpdateCoordinator[dict[str, Any]]):
                     translation_key="command_rejected",
                     translation_placeholders={"rvm": rvm},
                 )
-            if not unsubscribe:
-                # Couldn't follow it (already logged): sent, but unconfirmed
-                return
-            try:
-                state = await asyncio.wait_for(result, PARALLAX_COMMAND_TIMEOUT)
-            except TimeoutError as err:
+
+            def unconfirmed() -> HomeAssistantError:
                 # Not retried: the vehicle may still carry it out
-                raise HomeAssistantError(
+                return HomeAssistantError(
                     translation_domain=DOMAIN,
                     translation_key="command_unconfirmed",
                     translation_placeholders={"rvm": rvm},
-                ) from err
+                )
+
+            if not unsubscribe:
+                # Couldn't follow it (already logged): sent, but unconfirmed
+                raise unconfirmed()
+            try:
+                state = await asyncio.wait_for(result, PARALLAX_COMMAND_TIMEOUT)
+            except TimeoutError as err:
+                raise unconfirmed() from err
             _LOGGER.debug("%s command %s finished: %s", rvm, command_id, state)
             if command in SIDE_BIN_COMMANDS and state["status"] == "timeout":
                 _LOGGER.warning(
@@ -1751,11 +2212,44 @@ class VehicleCoordinator(RivianDataUpdateCoordinator[dict[str, Any]]):
         Without a known power state, the vehicle is taken as awake. It isn't
         sent again once the hold is turned off or started again.
         """
+        # An earlier start, not stopped since, may still come on. One whose stop
+        # is still being sent too, as this start takes over from that stop
+        earlier = self._climate_hold_requested or self._climate_hold_stops > 0
         self._climate_hold_request += 1
+        self._climate_hold_requested = True
+        self._climate_hold_starts += 1
         request = self._climate_hold_request
+        # Set once a send may have reached the vehicle
+        sent: list[bool] = []
+
+        def still_wanted() -> bool:
+            # Checked just before each send, so a stop or newer start sent while
+            # it subscribes to the command's state isn't overtaken
+            return request == self._climate_hold_request
+
+        try:
+            await self._send_climate_hold(request, still_wanted, sent)
+        except HomeAssistantError as err:
+            # Refused outright, with nothing from this start or an earlier one
+            # that may come on, so there's no hold starting for a stop to stop
+            if (
+                getattr(err, "translation_key", None) == "command_rejected"
+                and still_wanted()
+                and not sent
+                and not earlier
+            ):
+                self._climate_hold_requested = False
+            raise
+
+    async def _send_climate_hold(
+        self, request: int, still_wanted: Callable[[], bool], sent: list[bool]
+    ) -> None:
+        """Send a climate hold start, and again if a waking vehicle lost it."""
         if self.get("powerState") != "sleep":
             await self.send_parallax_command(
-                SET_CLIMATE_HOLD_RVM, encode_climate_hold(True)
+                SET_CLIMATE_HOLD_RVM,
+                encode_climate_hold(True),
+                still_wanted=still_wanted,
             )
             return
         awake = asyncio.Event()
@@ -1794,13 +2288,21 @@ class VehicleCoordinator(RivianDataUpdateCoordinator[dict[str, Any]]):
             error: HomeAssistantError | None = None
             try:
                 await self.send_parallax_command(
-                    SET_CLIMATE_HOLD_RVM, encode_climate_hold(True)
+                    SET_CLIMATE_HOLD_RVM,
+                    encode_climate_hold(True),
+                    still_wanted=still_wanted,
                 )
             except HomeAssistantError as err:
                 # Only a sent command reaches, and wakes, the vehicle
                 if err.translation_key not in ("command_failed", "command_unconfirmed"):
                     raise
                 error = err
+            # Reached the vehicle, or may have, so a rejected resend doesn't
+            # mean nothing is starting
+            sent.append(True)
+            if not still_wanted():
+                # Turned off or started again meanwhile, which takes over
+                return
             result_in = True
             watch()
             try:
@@ -1833,19 +2335,37 @@ class VehicleCoordinator(RivianDataUpdateCoordinator[dict[str, Any]]):
             return
         _LOGGER.debug("Sending the climate hold again, now that the vehicle is awake")
         await self.send_parallax_command(
-            SET_CLIMATE_HOLD_RVM, encode_climate_hold(True)
+            SET_CLIMATE_HOLD_RVM, encode_climate_hold(True), still_wanted=still_wanted
         )
 
     def cancel_climate_hold_resend(self) -> None:
         """Keep a climate hold waiting to be sent again from being sent."""
         self._climate_hold_request += 1
+        self._climate_hold_requested = False
+
+    @property
+    def climate_hold_requested(self) -> bool:
+        """Return whether a climate hold was started and not stopped since.
+
+        It may not show as on yet, or still be waiting to be sent again.
+        """
+        return self._climate_hold_requested
 
     async def stop_climate_hold(self) -> None:
         """Stop a climate hold, and any still waiting to be sent again."""
         self.cancel_climate_hold_resend()
-        await self.send_parallax_command(
-            SET_CLIMATE_HOLD_RVM, encode_climate_hold(False)
-        )
+        starts = self._climate_hold_starts
+        self._climate_hold_stops += 1
+        try:
+            await self.send_parallax_command(
+                SET_CLIMATE_HOLD_RVM,
+                encode_climate_hold(False),
+                # a hold started again meanwhile takes over; cancelling a resend
+                # doesn't
+                still_wanted=lambda: starts == self._climate_hold_starts,
+            )
+        finally:
+            self._climate_hold_stops -= 1
 
     async def set_climate_hold_duration(self, minutes: int) -> None:
         """Set how long a climate hold lasts."""
@@ -1929,7 +2449,7 @@ class VehicleImageCoordinator(RivianDataUpdateCoordinator[dict[str, Any]]):
     """Vehicle image data update coordinator for Rivian."""
 
     key = "getVehicleMobileImages"
-    _update_interval_seconds = 0  # disabled
+    _base_interval_seconds = 0  # disabled
     _last_updated: datetime | None = None
 
     def __init__(
@@ -1971,6 +2491,7 @@ class RivianData:
     user_coordinator: UserCoordinator
     vehicle_coordinators: dict[str, VehicleCoordinator]
     wallbox_coordinator: WallboxCoordinator
+    saved_state: SavedVehicleState | None = None
 
 
 type RivianConfigEntry = ConfigEntry[RivianData]

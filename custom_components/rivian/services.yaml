@@ -39,7 +39,8 @@ create_departure_schedule:
     temperature:
       selector:
         number:
-          step: 0.5
+          # any: limits in °F, such as 60.8, aren't on a 0.5 step
+          step: any
           mode: box
     front_defrost:
       default: "Off"
@@ -118,7 +119,8 @@ update_departure_schedule:
     temperature:
       selector:
         number:
-          step: 0.5
+          # any: limits in °F, such as 60.8, aren't on a 0.5 step
+          step: any
           mode: box
     front_defrost:
       selector:
@@ -190,14 +192,112 @@ precondition_cabin:
     temperature:
       selector:
         number:
-          step: 0.5
+          # any: limits in °F, such as 60.8, aren't on a 0.5 step
+          step: any
           mode: box
 
 send_location:
   fields:
     device_id: *device_id
     location:
-      required: true
       selector:
         location:
           radius: false
+    destination:
+      example: "REI, 1416 Platte St, Denver, CO"
+      selector:
+        text:
+    place_id:
+      selector:
+        text:
+    name:
+      selector:
+        text:
+    address:
+      selector:
+        text:
+
+send_trip:
+  fields:
+    device_id: *device_id
+    stops:
+      required: true
+      selector:
+        object:
+          multiple: true
+          label_field: name
+          translation_key: stop
+          fields:
+            name:
+              selector:
+                text:
+            location:
+              selector:
+                location:
+                  radius: false
+    arrival_range:
+      default: 20
+      selector:
+        number:
+          min: 0
+          max: 100
+          unit_of_measurement: "%"
+
+plan_trip:
+  fields:
+    device_id: *device_id
+    stops:
+      required: true
+      selector:
+        object:
+          multiple: true
+          translation_key: stop
+          fields:
+            location:
+              selector:
+                location:
+                  radius: false
+    arrival_range:
+      default: 20
+      selector:
+        number:
+          min: 0
+          max: 100
+          unit_of_measurement: "%"
+    location:
+      selector:
+        location:
+          radius: false
+    starting_charge:
+      selector:
+        number:
+          min: 0
+          max: 100
+          unit_of_measurement: "%"
+
+end_trip:
+  fields:
+    device_id: *device_id
+
+search_places:
+  fields:
+    device_id: *device_id
+    query:
+      required: true
+      example: REI
+      selector:
+        text:
+    location:
+      selector:
+        location:
+          radius: false
+    max_results:
+      default: 8
+      selector:
+        number:
+          min: 1
+          max: 20
+    autocomplete:
+      default: false
+      selector:
+        boolean:

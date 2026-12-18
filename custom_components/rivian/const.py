@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Any, Final
 
 from homeassistant.components.binary_sensor import BinarySensorDeviceClass
@@ -20,6 +21,7 @@ from homeassistant.const import (
     UnitOfTemperature,
     UnitOfTime,
 )
+from homeassistant.util import dt as dt_util
 
 from .data_classes import (
     RivianBinarySensorEntityDescription,
@@ -32,6 +34,10 @@ VERSION = "0.0.0"
 ISSUE_URL = "https://github.com/bretterer/home-assistant-rivian/issues"
 ISSUE_STATE_VALUES_CHANGED = "state_values_changed"
 ISSUE_RATE_LIMITED = "rate_limited"
+# a vehicle with HA's phone key enrolled but not paired; the issue ID adds its ID
+ISSUE_PAIR_VEHICLE = "pair_vehicle"
+# the same issue while Rivian hasn't yet confirmed a key the vehicle bonded with
+ISSUE_PAIR_UNCONFIRMED = "pair_vehicle_unconfirmed"
 
 # Config properties
 CONF_ACCESS_TOKEN = "access_token"
@@ -41,6 +47,11 @@ CONF_REFRESH_TOKEN = "refresh_token"
 CONF_USER_SESSION_TOKEN = "user_session_token"
 CONF_VEHICLE_CONTROL = "vehicle_control"
 CONF_VEHICLE_IMAGE_STYLE = "vehicle_image_style"
+# Whether each vehicle gets an Outside temperature sensor from the public
+# Open-Meteo API
+CONF_WEATHER_LOOKUPS = "weather_lookups"
+# Off by default: it sends vehicle locations to a third party
+DEFAULT_WEATHER_LOOKUPS = False
 
 IMAGE_STYLE_CEL = "cel"
 IMAGE_STYLE_PHOTO = "photo"
@@ -102,6 +113,25 @@ BTM_FAILURE_STATUS_OPTIONS: Final[list[str]] = [
     "set",
 ]
 
+# Gear Guard live view needs both: LIVE_CAM, and V_GGVS (the app's
+# GEAR_GUARD_STREAMING, Connect+'s Gear Guard Live Cam). A LIVE_CAM vehicle
+# without V_GGVS refuses the stream (VEHICLE_COMMAND_FORBIDDEN). The cameras
+# and the streaming sensors are created for vehicles with both.
+GEAR_GUARD_STREAM_FEATURES: Final[frozenset[str]] = frozenset({"LIVE_CAM", "V_GGVS"})
+
+
+def _gear_guard_streaming_limit_reset(coordinator: Any) -> datetime | None:
+    """Return when the daily streaming limit resets, only while it's hit.
+
+    The vehicle keeps sending the reset time from the last time the limit was
+    hit (a date long past) while it isn't, so that one doesn't count.
+    """
+    if coordinator.get("gearGuardStreamingDailyLimit") != "hit":
+        return None
+    if (reset := coordinator.get("gearGuardStreamingLimitResetTime")) is None:
+        return None
+    return dt_util.utc_from_timestamp(reset)
+
 
 SENSORS: Final[dict[tuple[str, ...], tuple[RivianSensorEntityDescription, ...]]] = {
     ("R1", "R2"): (
@@ -118,6 +148,7 @@ SENSORS: Final[dict[tuple[str, ...], tuple[RivianSensorEntityDescription, ...]]]
             native_unit_of_measurement=UnitOfLength.METERS,
             state_class=SensorStateClass.MEASUREMENT,
             suggested_display_precision=0,
+            gnss_error="positionVertical",
         ),
         RivianSensorEntityDescription(
             key="battery_thermal_status",
@@ -166,12 +197,48 @@ SENSORS: Final[dict[tuple[str, ...], tuple[RivianSensorEntityDescription, ...]]]
             state_class=SensorStateClass.MEASUREMENT,
             suggested_display_precision=2,
         ),
+        # Energy used while parked. The last 24 and 8 hours are rolling windows,
+        # which overlap and can drop without a reset, so they have no state
+        # class. The park session only goes up, and starts again with each one.
+        RivianSensorEntityDescription(
+            key="parked_energy_last_24_hours",
+            translation_key="parked_energy_last_24_hours",
+            field="parkedEnergyLast24Hours",
+            native_unit_of_measurement=UnitOfEnergy.KILO_WATT_HOUR,
+            device_class=SensorDeviceClass.ENERGY,
+            suggested_display_precision=1,
+            value_lambda=lambda v: v.get("totalEnergy"),
+            supported_feature="ENRG_MONTR_PARK",
+        ),
+        RivianSensorEntityDescription(
+            key="parked_energy_last_8_hours",
+            translation_key="parked_energy_last_8_hours",
+            field="parkedEnergyLast8Hours",
+            native_unit_of_measurement=UnitOfEnergy.KILO_WATT_HOUR,
+            device_class=SensorDeviceClass.ENERGY,
+            suggested_display_precision=1,
+            value_lambda=lambda v: v.get("totalEnergy"),
+            entity_registry_enabled_default=False,
+            supported_feature="ENRG_MONTR_PARK",
+        ),
+        RivianSensorEntityDescription(
+            key="parked_energy_park_session",
+            translation_key="parked_energy_park_session",
+            field="parkedEnergyLastParkSession",
+            native_unit_of_measurement=UnitOfEnergy.KILO_WATT_HOUR,
+            device_class=SensorDeviceClass.ENERGY,
+            state_class=SensorStateClass.TOTAL_INCREASING,
+            suggested_display_precision=1,
+            value_lambda=lambda v: v.get("totalEnergy"),
+            supported_feature="ENRG_MONTR_PARK",
+        ),
         RivianSensorEntityDescription(
             key="bearing",
             field="gnssBearing",
             translation_key="bearing",
             native_unit_of_measurement=DEGREE,
             suggested_display_precision=0,
+            gnss_error="bearing",
         ),
         RivianSensorEntityDescription(
             key="brake_fluid_low",
@@ -333,6 +400,46 @@ SENSORS: Final[dict[tuple[str, ...], tuple[RivianSensorEntityDescription, ...]]]
             ],
         ),
         RivianSensorEntityDescription(
+            key="gear_guard_streaming_consent",
+            translation_key="gear_guard_streaming_consent",
+            field="gearGuardStreamingConsent",
+            entity_category=EntityCategory.DIAGNOSTIC,
+            entity_registry_enabled_default=False,
+            device_class=SensorDeviceClass.ENUM,
+            options=[
+                "not_set",
+                "not_applicable",
+                "consented",
+                "not_consented",
+            ],
+            # "unknown" means consent hasn't been set, not an unknown state
+            value_lambda=lambda v: "not_set" if v == "unknown" else v,
+            supported_feature=GEAR_GUARD_STREAM_FEATURES,
+        ),
+        RivianSensorEntityDescription(
+            key="gear_guard_streaming_daily_limit",
+            translation_key="gear_guard_streaming_daily_limit",
+            field="gearGuardStreamingDailyLimit",
+            entity_category=EntityCategory.DIAGNOSTIC,
+            entity_registry_enabled_default=False,
+            device_class=SensorDeviceClass.ENUM,
+            options=[
+                "not_hit",
+                "hit",
+            ],
+            supported_feature=GEAR_GUARD_STREAM_FEATURES,
+        ),
+        RivianSensorEntityDescription(
+            key="gear_guard_streaming_limit_reset_time",
+            translation_key="gear_guard_streaming_limit_reset_time",
+            field="gearGuardStreamingLimitResetTime",
+            entity_category=EntityCategory.DIAGNOSTIC,
+            entity_registry_enabled_default=False,
+            device_class=SensorDeviceClass.TIMESTAMP,
+            value_fn=_gear_guard_streaming_limit_reset,
+            supported_feature=GEAR_GUARD_STREAM_FEATURES,
+        ),
+        RivianSensorEntityDescription(
             key="ota_current_status",
             translation_key="ota_current_status",
             field="otaCurrentStatus",
@@ -472,6 +579,7 @@ SENSORS: Final[dict[tuple[str, ...], tuple[RivianSensorEntityDescription, ...]]]
             native_unit_of_measurement=UnitOfSpeed.METERS_PER_SECOND,
             state_class=SensorStateClass.MEASUREMENT,
             suggested_display_precision=0,
+            gnss_error="speed",
         ),
         RivianSensorEntityDescription(
             key="time_to_end_of_charge",
@@ -978,6 +1086,15 @@ SENSORS: Final[dict[tuple[str, ...], tuple[RivianSensorEntityDescription, ...]]]
             suggested_display_precision=1,
             suggested_unit_of_measurement=UnitOfLength.MILES,
         ),
+        RivianSensorEntityDescription(
+            key="saved_location",
+            translation_key="saved_location",
+            field="knownLocation",
+            device_class=SensorDeviceClass.ENUM,
+            options=["elsewhere", "home", "work"],
+            # "unknown" means not at home or work, not an unknown state
+            value_lambda=lambda v: "elsewhere" if v == "unknown" else v,
+        ),
     ),
     # The R2 has a manual charge port door and doesn't get GraphQL vehicle state
     # updates for the install type
@@ -1130,6 +1247,15 @@ BINARY_SENSORS: Final[
             translation_key="cabin_preconditioning_status",
             device_class=BinarySensorDeviceClass.RUNNING,
             on_value=["active", "complete_maintain", "initiate"],
+        ),
+        RivianBinarySensorEntityDescription(
+            key="cabin_ventilation_enabled",
+            field="cabinVentilationEnabled",
+            translation_key="cabin_ventilation_enabled",
+            entity_category=EntityCategory.DIAGNOSTIC,
+            entity_registry_enabled_default=False,
+            on_value=[True],
+            supported_feature="AUTO_VENT",
         ),
         RivianBinarySensorEntityDescription(
             key="charger_state",
@@ -1580,6 +1706,17 @@ OTA_AVAILABLE_VERSION_IDLE: Final[dict[str, Any]] = {
     "otaAvailableVersionYear": 0,
 }
 
+# ota.deployment.state only has an update's progress while one is pending (the
+# app shows none without it); values for no pending update, which also clear
+# the last update's
+OTA_PROGRESS_IDLE: Final[dict[str, Any]] = {
+    "otaDownloadProgress": 0,
+    "otaInstallDuration": 0,
+    "otaInstallProgress": 0,
+    "otaInstallReady": "ota_not_available",
+    "otaStatus": "idle",
+}
+
 # Values for Parallax fields that decode to None (unsent) when in their zero
 # state, as GraphQL reports it
 PARALLAX_NONE_VALUES: Final[dict[str, str]] = {
@@ -1625,7 +1762,12 @@ TRIP_INFO_FIELDS: Final[frozenset[str]] = frozenset(
 # Parallax fields whose None value means "not set", so it clears the field
 # rather than being skipped as unsent
 PARALLAX_NONE_CLEARS: Final[frozenset[str]] = frozenset(
-    {"chargingTimeEstimationValidity", "otaScheduledInstallTime", *TRIP_INFO_FIELDS}
+    {
+        "chargingTimeEstimationValidity",
+        "gearGuardStreamingLimitResetTime",
+        "otaScheduledInstallTime",
+        *TRIP_INFO_FIELDS,
+    }
 )
 
 # Parallax topics that send one message per device/schedule, which can't be
@@ -1637,13 +1779,60 @@ PARALLAX_IGNORED_RVMS: Final[frozenset[str]] = frozenset(
 # Values for fields an RVM topic leaves out when they don't apply, so stale
 # values are cleared
 PARALLAX_RVM_DEFAULTS: Final[dict[str, dict[str, Any]]] = {
-    "ota.deployment.state": OTA_AVAILABLE_VERSION_IDLE,
+    "ota.deployment.state": OTA_AVAILABLE_VERSION_IDLE | OTA_PROGRESS_IDLE,
     "navigation.navigation_service.trip_info": dict.fromkeys(TRIP_INFO_FIELDS),
+    # The schema says the reset time is only sent while the limit is hit (the
+    # vehicle also resends an old one, which the sensor ignores)
+    "gearguard_streaming.privacy.gearguard_streaming_daily_limit": {
+        "gearGuardStreamingLimitResetTime": None
+    },
 }
+
+# Fields saved across restarts, and shown as assumed until the vehicle reports
+# them again. On subscribe, Parallax resends each topic's last message, which
+# for these topics can be an update of a few closures or locks, so the rest
+# would otherwise be unknown until they change. (An OTA deployment without its
+# progress gets OTA_PROGRESS_IDLE; its fields are only restored if no
+# deployment message is resent at all.)
+RESTORED_FIELDS: Final[frozenset[str]] = frozenset(
+    {
+        # body.closures.states
+        *DOOR_STATE_ENTITIES,
+        *CLOSURE_STATE_ENTITIES,
+        "chargePortState",
+        "windowFrontLeftClosed",
+        "windowFrontRightClosed",
+        "windowRearLeftClosed",
+        "windowRearRightClosed",
+        "windowRearClosed",
+        "closureChargePortDoorNextAction",
+        "closureFrunkNextAction",
+        "closureLiftgateNextAction",
+        "closureSideBinLeftNextAction",
+        "closureSideBinRightNextAction",
+        "closureTailgateNextAction",
+        "windowsNextAction",
+        # body.locks.states
+        *LOCK_STATE_ENTITIES,
+        "closureCenterConsoleLocked",
+        "closureChargePortLocked",
+        "closureGloveBoxLocked",
+        "closureTrunkSecurityLocked",
+        "gearGuardLocked",
+        # ota.deployment.state's progress
+        "otaCurrentStatus",
+        "otaDownloadProgress",
+        "otaInstallDuration",
+        "otaInstallProgress",
+        "otaInstallReady",
+        "otaStatus",
+    }
+)
 
 # Vehicle state fields Parallax doesn't provide, so they're requested from the
 # GraphQL vehicle state subscription. Every other field comes from Parallax,
-# which sends a snapshot of every topic on subscribe.
+# which sends a snapshot of every topic on subscribe (see RESTORED_FIELDS for
+# what it can leave out).
 VEHICLE_STATE_API_FIELDS: Final[set[str]] = {
     "activeDriverName",
     "otaInstallType",
@@ -1731,6 +1920,12 @@ DEPARTURE_SCHEDULE_SURFACES: Final[dict[str, str]] = {
 # Rivian rejects a departure schedule name longer than this ("Bad user input")
 DEPARTURE_SCHEDULE_NAME_MAX_LENGTH: Final[int] = 24
 PRECONDITION_SCHEDULE_NAME: Final[str] = "HA Precondition Now"
+# The supported feature of vehicles with departure schedules; the Rivian app shows
+# them only for vehicles that list it. The R2 doesn't, and Rivian sends it no list.
+DEPARTURE_SCHEDULE_FEATURE: Final = "SCHED_DPRT"
+# Models with departure schedules, matched as substrings of the vehicle's model,
+# for a vehicle without a feature list
+DEPARTURE_SCHEDULE_MODELS: Final[tuple[str, ...]] = ("R1",)
 # Keyless "precondition now": a temporary departure schedule this many minutes out
 # starts cabin preconditioning right away and runs until the departure time. The
 # vehicle may not precondition for a departure about 15 minutes or less away: on a

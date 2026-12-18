@@ -1,0 +1,8 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+reviews:
+  auto_review:
+    enabled: true
+    # The default branch (main) is always reviewed; also review PRs into these.
+    base_branches:
+      - "^dev$"
+      - "^drive-analytics$"

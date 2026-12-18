@@ -26,6 +26,7 @@ from .const import (
 from .coordinator import RivianConfigEntry
 from .data_classes import RivianNumberEntityDescription
 from .entity import RivianVehicleControlEntity, RivianVehicleEntity
+from .helpers import has_vehicle_control
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -85,7 +86,7 @@ async def async_setup_entry(
     entities = [
         RivianNumberEntity(coordinators[vehicle_id], entry, description, vehicle)
         for vehicle_id, vehicle in vehicles.items()
-        if vehicle.get("phone_identity_id")
+        if has_vehicle_control(vehicle)
         for description in NUMBERS
     ]
     for vehicle_id, vehicle in vehicles.items():

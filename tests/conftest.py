@@ -111,6 +111,7 @@ def _setup_mock_environment() -> None:
             vol_mod.In = identity  # type: ignore[attr-defined]
             vol_mod.All = identity  # type: ignore[attr-defined]
             vol_mod.Any = identity  # type: ignore[attr-defined]
+            vol_mod.Invalid = type("Invalid", (Exception,), {})  # type: ignore[attr-defined]
             sys.modules["voluptuous"] = vol_mod
 
     if "homeassistant" not in sys.modules:
@@ -136,7 +137,12 @@ def _setup_mock_environment() -> None:
                 return (domain, service) in self.services
 
             def async_register(
-                self, domain: str, service: str, handler: Any, schema: Any = None
+                self,
+                domain: str,
+                service: str,
+                handler: Any,
+                schema: Any = None,
+                supports_response: Any = None,
             ) -> None:
                 self.services[(domain, service)] = handler
 
@@ -208,9 +214,15 @@ def _setup_mock_environment() -> None:
             func._hass_callback = True
             return func
 
+        class SupportsResponse(StrEnum):
+            NONE = "none"
+            OPTIONAL = "optional"
+            ONLY = "only"
+
         core_mod.HomeAssistant = MockHomeAssistant  # type: ignore[attr-defined]
         core_mod.ServiceCall = MockServiceCall  # type: ignore[attr-defined]
         core_mod.callback = callback  # type: ignore[attr-defined]
+        core_mod.SupportsResponse = SupportsResponse  # type: ignore[attr-defined]
         sys.modules["homeassistant.core"] = core_mod
         ha_mod.core = core_mod  # type: ignore[attr-defined]
 
@@ -439,6 +451,18 @@ def _setup_mock_environment() -> None:
             def __init__(self, *args: Any, **kwargs: Any) -> None:
                 pass
 
+            _update_interval: Any = None
+
+            @property
+            def update_interval(self) -> Any:
+                return self._update_interval
+
+            @update_interval.setter
+            def update_interval(self, value: Any) -> None:
+                # like Home Assistant's, which keeps the interval in use here too
+                self._update_interval = value
+                self._update_interval_seconds = value.total_seconds() if value else None
+
         class MockCoordinatorEntity(MockEntity, Generic[T]):
             """Mock CoordinatorEntity."""
 
@@ -509,6 +533,9 @@ def _setup_mock_environment() -> None:
         cv_mod.ensure_list = lambda x: x if isinstance(x, list) else [x]  # type: ignore[attr-defined]
         cv_mod.positive_int = int  # type: ignore[attr-defined]
         cv_mod.url = str  # type: ignore[attr-defined]
+        # floats, without Home Assistant's range checks
+        cv_mod.latitude = float  # type: ignore[attr-defined]
+        cv_mod.longitude = float  # type: ignore[attr-defined]
 
         def cv_time(value: Any) -> time:
             """Like Home Assistant's cv.time and dt_util.parse_time."""
@@ -670,6 +697,13 @@ def _setup_mock_environment() -> None:
                 self.async_load = AsyncMock(side_effect=self._mock_async_load)
                 self.async_save = AsyncMock(side_effect=self._mock_async_save)
                 self.async_remove = AsyncMock(side_effect=self._mock_async_remove)
+                self.async_delay_save = MagicMock(
+                    side_effect=self._mock_async_delay_save
+                )
+
+            def _mock_async_delay_save(self, data_func: Any, delay: float = 0) -> None:
+                # saved at once, so tests needn't wait
+                self._data = data_func()
 
             async def _mock_async_load(self) -> Any:
                 return self._data
@@ -822,6 +856,16 @@ def _setup_mock_environment() -> None:
 
         comp_mod.cover.CoverEntityFeature = CoverEntityFeature  # type: ignore[attr-defined]
 
+        # update: the feature flags RivianUpdateEntity combines at import
+        class UpdateEntityFeature(IntFlag):
+            """Mock UpdateEntityFeature."""
+
+            INSTALL = 1
+            PROGRESS = 4
+            RELEASE_NOTES = 16
+
+        comp_mod.update.UpdateEntityFeature = UpdateEntityFeature  # type: ignore[attr-defined]
+
         class ClimateEntityFeature(IntFlag):
             TARGET_TEMPERATURE = 1
             PRESET_MODE = 16
@@ -952,7 +996,28 @@ def _setup_mock_environment() -> None:
                     return (value * 1.8) + 32.0
                 return (value - 32.0) / 1.8
 
+        class _FactorConverter:
+            """Converts by factors to a base unit, keyed by the mocked unit names."""
+
+            factors: dict[str, float] = {}
+
+            @classmethod
+            def convert(cls, value: float, from_unit: str, to_unit: str) -> float:
+                return value * cls.factors[str(from_unit)] / cls.factors[str(to_unit)]
+
+        class DistanceConverter(_FactorConverter):
+            factors = {"meters": 1.0, "feet": 0.3048, "kilometers": 1000.0}
+
+        class SpeedConverter(_FactorConverter):
+            factors = {
+                "meters_per_second": 1.0,
+                "kilometers_per_hour": 1 / 3.6,
+                "miles_per_hour": 0.44704,
+            }
+
         unit_conversion_mod.TemperatureConverter = TemperatureConverter  # type: ignore[attr-defined]
+        unit_conversion_mod.DistanceConverter = DistanceConverter  # type: ignore[attr-defined]
+        unit_conversion_mod.SpeedConverter = SpeedConverter  # type: ignore[attr-defined]
         sys.modules["homeassistant.util.unit_conversion"] = unit_conversion_mod
         util_mod.unit_conversion = unit_conversion_mod  # type: ignore[attr-defined]
 

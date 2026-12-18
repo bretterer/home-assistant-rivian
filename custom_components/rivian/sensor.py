@@ -30,8 +30,16 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity import DeviceInfo
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.helpers.typing import StateType
+from homeassistant.util.unit_conversion import DistanceConverter, SpeedConverter
 
-from .const import DOMAIN, REMOVED_SENSOR_KEYS, SENSORS, WEEK_DAYS_ORDERED
+from .const import (
+    CONF_WEATHER_LOOKUPS,
+    DEFAULT_WEATHER_LOOKUPS,
+    DOMAIN,
+    REMOVED_SENSOR_KEYS,
+    SENSORS,
+    WEEK_DAYS_ORDERED,
+)
 from .coordinator import DriverKeyCoordinator, RivianConfigEntry, VehicleCoordinator
 from .data_classes import (
     RivianNavigationSensorEntityDescription,
@@ -46,6 +54,11 @@ from .entity import (
     RivianWallboxEntity,
 )
 from .helpers import async_remove_stale_entities
+from .outside_temperature import (
+    OUTSIDE_TEMPERATURE_SENSOR,
+    RivianOutsideTemperatureEntity,
+)
+from .weather import OpenMeteoWeatherClient
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -55,6 +68,28 @@ WEEKDAYS_ONLY: Final[frozenset[str]] = frozenset(WEEK_DAYS_ORDERED[:5])
 RIVIAN_TIMESTAMP_FORMAT = "%Y-%m-%dT%H:%M:%S.%f%z"
 
 
+# Converts an accuracy to the unit a sensor is shown in, which Home Assistant
+# does for its state but not its attributes
+ACCURACY_CONVERTERS: Final = {
+    SensorDeviceClass.DISTANCE: DistanceConverter,
+    SensorDeviceClass.SPEED: SpeedConverter,
+}
+
+
+def _accuracy(
+    description: RivianSensorEntityDescription, error: float, unit: str | None
+) -> float:
+    """Return an error estimate in the unit the sensor is shown in."""
+    native = description.native_unit_of_measurement
+    if (
+        (converter := ACCURACY_CONVERTERS.get(description.device_class))
+        and unit
+        and unit != native
+    ):
+        error = converter.convert(error, native, unit)
+    return round(error, 1)
+
+
 def _parse_timestamp(val: datetime | str | None) -> datetime | None:
     """Parse a Rivian timestamp, which may already be a datetime (Parallax)."""
     if not val:
@@ -62,6 +97,14 @@ def _parse_timestamp(val: datetime | str | None) -> datetime | None:
     if isinstance(val, str):
         return datetime.strptime(val, RIVIAN_TIMESTAMP_FORMAT).astimezone(UTC)
     return val.astimezone(UTC)
+
+
+def _supports(vehicle: dict[str, Any], feature: str | frozenset[str] | None) -> bool:
+    """Return whether a vehicle reports a supported feature, or all of a set."""
+    if feature is None:
+        return True
+    features = set(vehicle.get("supported_features") or [])
+    return feature in features if isinstance(feature, str) else feature <= features
 
 
 async def async_setup_entry(
@@ -82,8 +125,7 @@ async def async_setup_entry(
         for models, descriptions in SENSORS.items()
         if any(model in vehicle["model"] for model in models)
         for description in descriptions
-        if description.supported_feature is None
-        or description.supported_feature in vehicle.get("supported_features", [])
+        if _supports(vehicle, description.supported_feature)
     ]
 
     # Add charging entities
@@ -130,6 +172,30 @@ async def async_setup_entry(
         entities.append(
             RivianNoUpdatesSinceEntity(coord, entry, NO_UPDATES_SINCE_SENSOR, vehicle)
         )
+
+    # Outside temperature, only with the option on: it sends each vehicle's
+    # location (rounded to about 1 km) to Open-Meteo
+    if entry.options.get(CONF_WEATHER_LOOKUPS, DEFAULT_WEATHER_LOOKUPS):
+        weather_client = OpenMeteoWeatherClient(hass=hass)
+        entities.extend(
+            RivianOutsideTemperatureEntity(
+                vehicle_coordinators[vehicle_id],
+                entry,
+                OUTSIDE_TEMPERATURE_SENSOR,
+                vehicle,
+                weather_client,
+            )
+            for vehicle_id, vehicle in vehicles.items()
+        )
+    async_remove_stale_entities(
+        hass,
+        SENSOR_DOMAIN,
+        (
+            f"{vehicle['vin']}-{OUTSIDE_TEMPERATURE_SENSOR.key}"
+            for vehicle in vehicles.values()
+        ),
+        (entity.unique_id for entity in entities),
+    )
 
     async_remove_stale_entities(
         hass,
@@ -342,6 +408,17 @@ def _destination_attributes(coordinator: VehicleCoordinator) -> dict[str, Any] |
     ) is None:
         return None
     next_stop = _next_stop(coordinator)
+    arrival = _arrival(destination, coordinator, "finalDestinationArrivalTime")
+    next_arrival = _next_stop_arrival(coordinator)
+
+    def stop_arrival(waypoint: dict[str, Any]) -> datetime | None:
+        # live for the destination and the next stop, as their sensors show them
+        if waypoint is destination:
+            return arrival
+        if waypoint is next_stop:
+            return next_arrival
+        return waypoint.get("arrivalTime")
+
     return attributes | {
         # Google-encoded polyline of the whole trip, and every stop (both
         # excluded from the recorder)
@@ -352,13 +429,13 @@ def _destination_attributes(coordinator: VehicleCoordinator) -> dict[str, Any] |
                 "latitude": _coordinate(waypoint.get("latitude")),
                 "longitude": _coordinate(waypoint.get("longitude")),
                 "charging": waypoint.get("type") == "chargingStop",
-                "arrival": waypoint.get("arrivalTime"),
+                "arrival": stop_arrival(waypoint),
                 "next": waypoint is next_stop,
             }
             for waypoint in _waypoints(coordinator)
         ],
         "trip_start": coordinator.get("originTime"),
-        "arrival": _arrival(destination, coordinator, "finalDestinationArrivalTime"),
+        "arrival": arrival,
     }
 
 
@@ -458,6 +535,18 @@ class RivianSensorEntity(RivianVehicleEntity, RestoreSensor):
 
     entity_description: RivianSensorEntityDescription
     _last_value: Any = None
+    # Changes with every fix, so it's left out of the recorder
+    _unrecorded_attributes = frozenset({"accuracy"})
+
+    @property
+    def extra_state_attributes(self) -> Mapping[str, Any] | None:
+        """Return the estimated error of the value, when known."""
+        description = self.entity_description
+        if not description.gnss_error or (
+            (error := self.coordinator.gnss_error(description.gnss_error)) is None
+        ):
+            return None
+        return {"accuracy": _accuracy(description, error, self.unit_of_measurement)}
 
     async def async_added_to_hass(self) -> None:
         """Restore the last value of a sensor that keeps it while unreported."""

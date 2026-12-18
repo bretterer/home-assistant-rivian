@@ -47,6 +47,11 @@ class _Client:
         self.fail = fail or set()
         self.deleted: list[str] = []
         self.disenrolled: list[str] = []
+        # identity IDs whose disenrolling raises, or that Rivian refuses
+        self.disenroll_fails: set[str] = set()
+        self.disenroll_refused: set[str] = set()
+        # vehicles whose subscription Rivian refuses
+        self.refused: set[str] = set()
         self.closed = False
 
     csrf_fails = False
@@ -62,9 +67,11 @@ class _Client:
         return SimpleNamespace(json=AsyncMock(return_value=result))
 
     async def subscribe_for_departure_schedules(
-        self, vehicle_id: str, callback: Any
+        self, vehicle_id: str, callback: Any, *, on_error: Any = None
     ) -> AsyncMock:
-        if (schedules := self.schedules.get(vehicle_id)) is not None:
+        if vehicle_id in self.refused:
+            on_error({"type": "error"})
+        elif (schedules := self.schedules.get(vehicle_id)) is not None:
             # Rivian can send an empty list just before the full one
             callback({"payload": {"data": {"vehicleDepartureSchedules": []}}})
             if schedules:
@@ -73,8 +80,11 @@ class _Client:
                 )
         return AsyncMock()
 
-    async def disenroll_phone(self, identity_id: str) -> None:
+    async def disenroll_phone(self, identity_id: str) -> bool:
+        if identity_id in self.disenroll_fails:
+            raise RuntimeError("disenroll failed")
         self.disenrolled.append(identity_id)
+        return identity_id not in self.disenroll_refused
 
     async def close(self) -> None:
         self.closed = True
@@ -85,8 +95,11 @@ def _removal(
     client: _Client,
     user_data: bool = True,
     public_key: str | None = None,
+    models: dict[str, str] | None = None,
+    enrolled: dict[str, str] | None = None,
 ) -> tuple[SimpleNamespace, SimpleNamespace]:
-    """Remove an entry whose account has the client's vehicles."""
+    """Remove an entry whose account has the client's vehicles, R1Ts by default."""
+    models = models or {}
     monkeypatch.setattr(rivian, "DEPARTURE_SCHEDULES_WAIT", 0.5)
     monkeypatch.setattr(rivian, "DEPARTURE_EMPTY_LIST_HOLD", 0.01)
     monkeypatch.setattr(rivian, "get_rivian_api_from_entry", lambda hass, entry: client)
@@ -99,10 +112,13 @@ def _removal(
             pass
 
         def get_vehicles(self) -> dict[str, Any]:
-            return {vehicle_id: {} for vehicle_id in client.schedules}
+            return {
+                vehicle_id: {"model": models.get(vehicle_id, "R1T")}
+                for vehicle_id in client.schedules
+            }
 
         def get_enrolled_phone_data(self, key: str) -> Any:
-            return ("phone", {"V1": "identity"})
+            return ("phone", enrolled or {"V1": "identity"})
 
     monkeypatch.setattr(rivian, "UserCoordinator", _User)
     entry = SimpleNamespace(entry_id="entry", options={"public_key": public_key})
@@ -123,11 +139,53 @@ async def test_removal_deletes_precondition_schedules(
         }
     )
     hass, entry = _removal(monkeypatch, client)
+    remove_saved = AsyncMock()
+    monkeypatch.setattr(rivian, "async_remove_saved_state", remove_saved)
 
     await rivian.async_remove_entry(hass, entry)
 
     assert sorted(client.deleted) == ["S1", "S2"]
     assert client.closed
+    remove_saved.assert_awaited_once_with(hass, entry.entry_id)
+
+
+async def test_saved_state_deleted_after_rivian_cleanup(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Deleted last, and even if the cleanup at Rivian is cancelled."""
+    client = _Client({"V1": [{"id": "S1", "name": "HA Precondition Now"}]})
+    hass, entry = _removal(monkeypatch, client)
+    remove_saved = AsyncMock(side_effect=lambda *_: client.deleted.append("saved"))
+    monkeypatch.setattr(rivian, "async_remove_saved_state", remove_saved)
+
+    await rivian.async_remove_entry(hass, entry)
+    assert client.deleted == ["S1", "saved"]
+
+    monkeypatch.setattr(
+        rivian,
+        "_async_remove_from_rivian",
+        AsyncMock(side_effect=asyncio.CancelledError),
+    )
+    with pytest.raises(asyncio.CancelledError):
+        await rivian.async_remove_entry(hass, entry)
+    assert remove_saved.await_count == 2
+
+
+async def test_removal_goes_on_if_saved_state_cant_be_deleted(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """HA's schedules are still deleted and the client closed."""
+    client = _Client({"V1": [{"id": "S1", "name": "HA Precondition Now"}]})
+    hass, entry = _removal(monkeypatch, client)
+    monkeypatch.setattr(
+        rivian, "async_remove_saved_state", AsyncMock(side_effect=OSError("busy"))
+    )
+
+    await rivian.async_remove_entry(hass, entry)
+
+    assert client.deleted == ["S1"]
+    assert client.closed
+    assert "saved vehicle state: busy" in caplog.text
 
 
 @pytest.mark.parametrize(
@@ -147,6 +205,19 @@ async def test_one_vehicle_doesnt_stop_the_next(
     assert client.deleted == ["S2"]
 
 
+async def test_removal_skips_models_without_departure_schedules(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """An R2 has no list to wait for, so there's nothing to tell the user to delete."""
+    client = _Client({"V1": None, "V2": [{"id": "S2", "name": "HA Precondition Now"}]})
+    hass, entry = _removal(monkeypatch, client, models={"V1": "R2"})
+
+    await rivian.async_remove_entry(hass, entry)
+
+    assert client.deleted == ["S2"]
+    assert "V1" not in caplog.text
+
+
 async def test_failed_deletion_is_logged_and_the_phone_still_disenrolled(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -159,16 +230,22 @@ async def test_failed_deletion_is_logged_and_the_phone_still_disenrolled(
     assert client.disenrolled == ["identity"]
 
 
+@pytest.mark.parametrize("public_key", [None, "key"], ids=["no-key", "key"])
 async def test_removal_without_user_data_says_what_to_delete(
-    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    public_key: str | None,
 ) -> None:
     client = _Client({"V1": [{"id": "S1", "name": "HA Precondition Now"}]})
-    hass, entry = _removal(monkeypatch, client, user_data=False)
+    hass, entry = _removal(monkeypatch, client, user_data=False, public_key=public_key)
 
     await rivian.async_remove_entry(hass, entry)
 
     assert client.deleted == []
     assert "HA Precondition Now" in caplog.text
+    # nor was the phone key removed
+    assert ("phone key" in caplog.text) is bool(public_key)
+    assert not client.disenrolled
     assert client.closed
 
 
@@ -232,6 +309,20 @@ async def test_vehicle_without_schedules_needs_no_warning(
     assert "Unable" not in caplog.text
 
 
+async def test_refused_subscription_doesnt_wait(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """No list is coming, so it says what to delete without the full wait."""
+    client = _Client({"V1": [{"id": "S1", "name": "HA Precondition Now"}]})
+    client.refused = {"V1"}
+    hass, entry = _removal(monkeypatch, client)
+
+    await asyncio.wait_for(rivian.async_remove_entry(hass, entry), 0.4)
+
+    assert client.deleted == []
+    assert "Unable to get vehicle V1's departure schedules" in caplog.text
+
+
 async def test_phone_disenrolled_without_a_csrf_token(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -244,3 +335,34 @@ async def test_phone_disenrolled_without_a_csrf_token(
 
     assert client.deleted == []
     assert client.disenrolled == ["identity"]
+
+
+async def test_each_key_disenrolled_even_if_one_fails(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A failed or refused disenroll is logged, and the other keys are still tried."""
+    client = _Client({})
+    client.disenroll_fails = {"identity-1"}
+    client.disenroll_refused = {"identity-2"}
+    hass, entry = _removal(
+        monkeypatch,
+        client,
+        public_key="key",
+        enrolled={"V1": "identity-1", "V2": "identity-2", "V3": "identity-3"},
+    )
+
+    await rivian.async_remove_entry(hass, entry)
+
+    assert client.disenrolled == ["identity-2", "identity-3"]
+    assert caplog.text.count("Unable to remove Home Assistant's phone key") == 2
+    assert "from V1;" in caplog.text
+    assert "from V2;" in caplog.text
+    assert client.closed
+
+
+async def test_device_removal_refused_while_not_loaded() -> None:
+    """An entry that isn't loaded can't tell whether a device is still in use."""
+    entry = SimpleNamespace(entry_id="entry")
+    assert not await rivian.async_remove_config_entry_device(
+        SimpleNamespace(), entry, SimpleNamespace(identifiers=set())
+    )

@@ -35,7 +35,11 @@ def clock() -> Any:
 def coor(clock: Clock) -> coordinator.VehicleCoordinator:
     """A vehicle coordinator that records each state its listeners see."""
     coor = coordinator.VehicleCoordinator(
-        hass=MagicMock(), config_entry=MagicMock(), client=MagicMock(), vehicle_id="V"
+        hass=MagicMock(),
+        config_entry=MagicMock(),
+        client=MagicMock(),
+        vehicle_id="V",
+        model="R1T",
     )
     coor.data = {}
     coor.seen_stale: list[bool] = []

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Collection, Iterable, Mapping
 from copy import deepcopy
 import logging
 from typing import Any
@@ -19,7 +19,7 @@ from homeassistant.const import (
     UnitOfTemperature,
 )
 from homeassistant.core import HomeAssistant, callback
-from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers import device_registry as dr, entity_registry as er
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.entity import Entity
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
@@ -30,10 +30,13 @@ from .const import (
     CONF_MFA_VERIFIED,
     CONF_REFRESH_TOKEN,
     CONF_USER_SESSION_TOKEN,
+    DEPARTURE_SCHEDULE_FEATURE,
+    DEPARTURE_SCHEDULE_MODELS,
     DEPARTURE_SCHEDULE_SURFACES,
     DEPARTURE_SCHEDULE_TEMPERATURE_MAXIMUM,
     DEPARTURE_SCHEDULE_TEMPERATURE_MINIMUM,
     DOMAIN,
+    MINUTES_PER_DAY,
     MINUTES_PER_HOUR,
 )
 
@@ -105,6 +108,62 @@ def async_remove_stale_entities(
             registry.async_remove(entity_id)
 
 
+@callback
+def async_remove_unprovided_entities(
+    hass: HomeAssistant,
+    entry: ConfigEntry,
+    vehicle_id: str,
+    vin: str,
+    keys: Mapping[str, Iterable[str]],
+) -> None:
+    """Remove a vehicle's entities that this load didn't create.
+
+    For the vehicle controls of a vehicle without Home Assistant's phone key,
+    which are only created while it has one: `keys` gives each domain's
+    description keys. Other entities, such as departure schedule switches that
+    are only added once their schedules arrive, are left alone. Run once the
+    platforms are set up; disabled entities, which are never created, are kept.
+    """
+    if not (
+        device := dr.async_get(hass).async_get_device_by_identifier(
+            (DOMAIN, vehicle_id), entry.entry_id
+        )
+    ):
+        return
+    registry = er.async_get(hass)
+    unique_ids = {
+        (domain, f"{vin}-{key}") for domain, keys_ in keys.items() for key in keys_
+    }
+    for entity in er.async_entries_for_device(registry, device.id):
+        if (
+            entity.config_entry_id == entry.entry_id
+            and (entity.domain, entity.unique_id) in unique_ids
+            and not entity.disabled_by
+            and (
+                (state := hass.states.get(entity.entity_id)) is None
+                or state.attributes.get("restored")
+            )
+        ):
+            _LOGGER.info(
+                "Removing %s, as the vehicle doesn't have Home Assistant's paired key",
+                entity.entity_id,
+            )
+            registry.async_remove(entity.entity_id)
+
+
+# Set on a vehicle at setup when Rivian shows its key as not yet paired
+KEY_UNPAIRED = "phone_key_unpaired"
+
+
+def has_vehicle_control(vehicle: dict[str, Any]) -> bool:
+    """Return whether the vehicle has Home Assistant's key, paired.
+
+    An enrolled key can't sign commands until the vehicle has paired with it,
+    so its controls wait until Rivian shows it as paired.
+    """
+    return bool(vehicle.get("phone_identity_id")) and not vehicle.get(KEY_UNPAIRED)
+
+
 def has_verified_2fa(entry: ConfigEntry, user_data: dict[str, Any]) -> bool:
     """Return True if the account is known to use 2FA.
 
@@ -141,6 +200,19 @@ def schedule_cabin_temperature(celsius: float) -> float:
     return int(celsius) if float(celsius).is_integer() else celsius
 
 
+def has_departure_schedules(
+    model: str, supported_features: Collection[str] | None = None
+) -> bool:
+    """Return whether a vehicle has departure schedules (the R2 doesn't).
+
+    Like the Rivian app, which shows them only for vehicles with SCHED_DPRT. Without
+    a feature list, it goes by model.
+    """
+    if supported_features:
+        return DEPARTURE_SCHEDULE_FEATURE in supported_features
+    return any(supported in model for supported in DEPARTURE_SCHEDULE_MODELS)
+
+
 def departure_schedules_from_message(
     data: dict[str, Any],
 ) -> list[dict[str, Any]] | None:
@@ -157,7 +229,9 @@ def departure_mutation_succeeded(data: dict[str, Any], key: str) -> bool | None:
     None if it reports neither, such as partial data with an error, after which
     the write may still have taken effect.
     """
-    success = ((data.get("data") or {}).get(key) or {}).get("success")
+    result = data.get("data")
+    result = result.get(key) if isinstance(result, dict) else None
+    success = result.get("success") if isinstance(result, dict) else None
     return success if isinstance(success, bool) else None
 
 
@@ -183,6 +257,8 @@ def departure_schedule_summary(
     levels = comfort.get("surfaceHeatVentLevels") or {}
     time = None
     if (minutes := occurrence.get("startsAtMin")) is not None:
+        # wrapped like the schedules' processing, so 1470 is 00:30
+        minutes %= MINUTES_PER_DAY
         time = f"{minutes // MINUTES_PER_HOUR:02d}:{minutes % MINUTES_PER_HOUR:02d}"
     if (temperature := comfort.get("cabinTempCelsius")) is not None:
         temperature = round(

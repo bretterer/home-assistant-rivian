@@ -18,6 +18,10 @@ async def async_get_config_entry_diagnostics(
     data = {
         "user": entry.runtime_data.user_coordinator.data,
         "vehicle": [coor.data for coor in vehicle_coordinators.values()],
+        # saved before a restart, and not reported since
+        "assumed_fields": [
+            sorted(coor.assumed_fields) for coor in vehicle_coordinators.values()
+        ],
         "charging": [
             coor.charging_coordinator.data for coor in vehicle_coordinators.values()
         ],
