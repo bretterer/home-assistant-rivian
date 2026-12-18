@@ -1057,8 +1057,8 @@ SENSORS: Final[dict[tuple[str, ...], tuple[RivianSensorEntityDescription, ...]]]
         # The charge level split as the cold weather charge bar shows it: available
         # now (green) and unavailable until the battery warms (blue)
         RivianSensorEntityDescription(
-            key="available_state_of_charge",
-            translation_key="available_state_of_charge",
+            key="battery_state_of_charge_available",
+            translation_key="battery_state_of_charge_available",
             field="coldWeatherSoc",
             entity_category=EntityCategory.DIAGNOSTIC,
             entity_registry_enabled_default=False,
@@ -1066,8 +1066,8 @@ SENSORS: Final[dict[tuple[str, ...], tuple[RivianSensorEntityDescription, ...]]]
             state_class=SensorStateClass.MEASUREMENT,
         ),
         RivianSensorEntityDescription(
-            key="cold_limited_state_of_charge",
-            translation_key="cold_limited_state_of_charge",
+            key="battery_state_of_charge_cold_limited",
+            translation_key="battery_state_of_charge_cold_limited",
             field="coldWeatherSocBlue",
             entity_category=EntityCategory.DIAGNOSTIC,
             entity_registry_enabled_default=False,

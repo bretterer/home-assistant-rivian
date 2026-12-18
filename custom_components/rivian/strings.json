@@ -1239,11 +1239,11 @@
           "lg_4695": "LG 4695"
         }
       },
-      "available_state_of_charge": {
-        "name": "Available state of charge"
+      "battery_state_of_charge_available": {
+        "name": "Battery state of charge available"
       },
-      "cold_limited_state_of_charge": {
-        "name": "Cold-limited state of charge"
+      "battery_state_of_charge_cold_limited": {
+        "name": "Battery state of charge cold-limited"
       },
       "cold_range_impact": {
         "name": "Cold range impact"
