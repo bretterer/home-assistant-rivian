@@ -1066,8 +1066,8 @@ SENSORS: Final[dict[tuple[str, ...], tuple[RivianSensorEntityDescription, ...]]]
             state_class=SensorStateClass.MEASUREMENT,
         ),
         RivianSensorEntityDescription(
-            key="battery_state_of_charge_cold_limited",
-            translation_key="battery_state_of_charge_cold_limited",
+            key="battery_state_of_charge_unavailable_cold",
+            translation_key="battery_state_of_charge_unavailable_cold",
             field="coldWeatherSocBlue",
             entity_category=EntityCategory.DIAGNOSTIC,
             entity_registry_enabled_default=False,

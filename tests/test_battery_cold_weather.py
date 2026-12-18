@@ -89,7 +89,7 @@ def test_cold_weather_soc(coor: coordinator.VehicleCoordinator) -> None:
     )
 
     assert coor.get(DESCRIPTIONS["battery_state_of_charge_available"].field) == 46
-    assert coor.get(DESCRIPTIONS["battery_state_of_charge_cold_limited"].field) == 0
+    assert coor.get(DESCRIPTIONS["battery_state_of_charge_unavailable_cold"].field) == 0
     assert coor.get(DESCRIPTIONS["cold_range_impact"].field) == 30
 
 
@@ -98,7 +98,7 @@ def test_cold_weather_soc(coor: coordinator.VehicleCoordinator) -> None:
     [
         "battery_cell_type",
         "battery_state_of_charge_available",
-        "battery_state_of_charge_cold_limited",
+        "battery_state_of_charge_unavailable_cold",
         "cold_range_impact",
         "battery_lfp_calibration",
     ],

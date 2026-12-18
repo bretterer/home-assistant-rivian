@@ -1242,8 +1242,8 @@
       "battery_state_of_charge_available": {
         "name": "Battery state of charge available"
       },
-      "battery_state_of_charge_cold_limited": {
-        "name": "Battery state of charge cold-limited"
+      "battery_state_of_charge_unavailable_cold": {
+        "name": "Battery state of charge unavailable (cold)"
       },
       "cold_range_impact": {
         "name": "Cold range impact"

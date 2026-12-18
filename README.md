@@ -107,7 +107,7 @@ Entities are available for all models (R1T, R1S and R2) unless noted otherwise.
 | Battery state of charge                               | Sensor         |                                                                                                                                |
 | Battery state of charge limit                         | Sensor         |                                                                                                                                |
 | Battery state of charge available\*                   | Sensor         | Charge available now; lower than the charge level while the battery is cold                                                    |
-| Battery state of charge cold-limited\*                | Sensor         | Charge unavailable until the cold battery warms up                                                                             |
+| Battery state of charge unavailable (cold)\*          | Sensor         | Charge unavailable until the cold battery warms up                                                                             |
 | Battery thermal runaway propagation                   | Sensor         |                                                                                                                                |
 | Battery thermal status                                | Sensor         |                                                                                                                                |
 | Bearing                                               | Sensor         | Its `accuracy` attribute is the estimated error, when known                                                                    |

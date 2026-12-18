@@ -491,7 +491,7 @@
             "battery_state_of_charge_available": {
                 "default": "mdi:snowflake-thermometer"
             },
-            "battery_state_of_charge_cold_limited": {
+            "battery_state_of_charge_unavailable_cold": {
                 "default": "mdi:snowflake-thermometer"
             },
             "cold_range_impact": {
