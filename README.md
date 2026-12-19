@@ -312,7 +312,7 @@ Unless noted, these controls need a phone key paired over Bluetooth (see [Remote
 
 Departure schedules precondition the cabin ahead of a departure time. They do not need vehicle control to be enabled or a paired phone. They're for the R1T and R1S only; the R2 doesn't have departure schedules.
 
-Rivian sends no schedule list at all for a vehicle that has none, so if none arrives within 30 seconds of connecting, Home Assistant takes it that the vehicle has no schedules. Until then the schedule actions and the **Precondition cabin** button wait for the list.
+Rivian sends no schedule list at all for a vehicle that has none, so if none arrives within 30 seconds of connecting, Home Assistant assumes the vehicle has no schedules. Until then the schedule actions and the **Precondition cabin** button wait for the list.
 
 Each schedule gets its own Departure schedule _name_ switch to enable or disable it. Its attributes show the schedule's settings, including the `schedule_id` the update and delete actions take. The remaining settings, including the departure time and days, are changed with the update action (Home Assistant has no multi-day selector entity, and a per-schedule time entity crowds the controls card). Schedules are created, changed and removed with actions:
 
