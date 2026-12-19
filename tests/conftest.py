@@ -1083,6 +1083,12 @@ def _setup_mock_environment() -> None:
         rivian_mod.utils = utils_submod  # type: ignore[attr-defined]
         sys.modules["rivian.utils"] = utils_submod
 
+        # services.py plans a trip with the charging networks send_trip sends
+        client_submod = DynamicModule("rivian.rivian", is_package=False)
+        client_submod.CHARGING_NETWORK_IDS = ("10001", "10002")  # type: ignore[attr-defined]
+        rivian_mod.rivian = client_submod  # type: ignore[attr-defined]
+        sys.modules["rivian.rivian"] = client_submod
+
         # coordinator.py imports the Parallax decoder; tests patch it as needed
         parallax_submod = DynamicModule("rivian.parallax", is_package=False)
         parallax_submod.decode_parallax_message = MagicMock(return_value=None)  # type: ignore[attr-defined]

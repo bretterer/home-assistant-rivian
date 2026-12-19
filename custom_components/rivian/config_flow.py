@@ -8,7 +8,14 @@ import logging
 from typing import Any
 
 from rivian import Rivian
-from rivian.exceptions import RivianPhoneLimitReachedError, RivianUnauthenticated
+from rivian.exceptions import (
+    RivianApiException,
+    RivianInvalidCredentials,
+    RivianInvalidOTP,
+    RivianPhoneLimitReachedError,
+    RivianTemporarilyLockedError,
+    RivianUnauthenticated,
+)
 from rivian.utils import generate_key_pair
 import voluptuous as vol
 
@@ -520,6 +527,14 @@ def _get_schema_credential_fields(
     )
 
 
+def _error_reason(err: Exception) -> str | None:
+    """The `reason` Rivian gave for a GraphQL error, if any."""
+    try:
+        return err.args[1]["errors"][0]["extensions"]["reason"]
+    except (IndexError, KeyError, TypeError):
+        return None
+
+
 class RivianFlowHandler(ConfigFlow, domain=DOMAIN):
     """Config flow for Rivian"""
 
@@ -552,7 +567,6 @@ class RivianFlowHandler(ConfigFlow, domain=DOMAIN):
         """Get the options flow for this handler."""
         return RivianOptionsFlow()
 
-    # pylint: disable=protected-access
     async def async_step_user(
         self, user_input: dict[str, Any] | None = None
     ) -> FlowResult:
@@ -561,52 +575,83 @@ class RivianFlowHandler(ConfigFlow, domain=DOMAIN):
             return await self._show_credential_fields()
 
         self._data.update(user_input)
+        self._errors = {}
 
         if (otp := user_input.get(CONF_OTP)) is not None:
             username = self._data[CONF_USERNAME]
             try:
                 await self.rivian.validate_otp(username, otp)
+            except RivianInvalidOTP as err:
+                # A wrong code, or one that expired: Rivian says which in the reason
+                _LOGGER.debug("Rivian refused the verification code: %s", err)
+                if _error_reason(err) == "OTP_TOKEN_EXPIRED":
+                    # The code challenge itself expired, so no code can pass it:
+                    # sign in again for a new one
+                    if (result := await self._async_sign_in(self._data)) is not None:
+                        return result
+                    self._errors["base"] = "otp_expired"
+                    return await self._show_otp_field()
+                self._errors["base"] = "invalid_otp"
+                return await self._show_otp_field()
             except RivianUnauthenticated as err:
-                show_otp = False
-                try:
-                    error = err.args[1]["errors"][0]
-                    reason = error["extensions"]["reason"]
-                    msg = f"{error['message']}: {reason}"
-                    show_otp = reason == "INVALID_OTP_TOKEN"
-                except Exception:  # noqa: BLE001
-                    msg = str(err)
-                _LOGGER.error(msg)
-                self._errors["base"] = msg
+                reason = _error_reason(err)
+                _LOGGER.error("Rivian refused the verification code: %s", reason or err)
+                show_otp = reason == "INVALID_OTP_TOKEN"
+                self._errors["base"] = "invalid_otp" if show_otp else "invalid_auth"
                 if show_otp:
                     return await self._show_otp_field()
                 return await self._show_credential_fields(user_input)
+            except RivianApiException as err:
+                _LOGGER.error("Unable to verify the code with Rivian: %s", err)
+                self._errors["base"] = "cannot_connect"
+                return await self._show_otp_field()
 
-            if self.rivian._access_token:
+            # The user session is all Rivian returns now; the access and refresh
+            # tokens were dropped from the newer apps' login
+            if self.rivian.user_session_token:
                 self._mfa_verified = True
-                self._access_token = self.rivian._access_token
-                self._refresh_token = self.rivian._refresh_token
-                self._user_session_token = self.rivian._user_session_token
+                self._user_session_token = self.rivian.user_session_token
                 return await self._async_create_entry()
 
-            self._errors["base"] = "communication"
+            self._errors["base"] = "cannot_connect"
             return await self._show_credential_fields(user_input)
 
-        username = user_input[CONF_USERNAME]
-        password = user_input[CONF_PASSWORD]
-        await self.rivian.create_csrf_token()
         try:
-            await self.rivian.authenticate(username, password)
-        except RivianUnauthenticated as err:
+            await self.rivian.create_csrf_token()
+        except RivianApiException as err:
+            _LOGGER.error("Unable to sign in to Rivian: %s", err)
+            self._errors["base"] = "cannot_connect"
+            return await self._show_credential_fields(user_input)
+        if (result := await self._async_sign_in(user_input)) is not None:
+            return result
+        return await self._show_otp_field()
+
+    async def _async_sign_in(self, user_input: dict[str, Any]) -> FlowResult | None:
+        """Sign in with the username and password; None when a code is needed.
+
+        Otherwise the credentials form again with the error, or the new entry.
+        """
+        try:
+            await self.rivian.authenticate(
+                user_input[CONF_USERNAME], user_input[CONF_PASSWORD]
+            )
+        except (RivianUnauthenticated, RivianInvalidCredentials) as err:
             _LOGGER.error(err)
             self._errors["base"] = "invalid_auth"
             return await self._show_credential_fields(user_input)
+        except RivianTemporarilyLockedError as err:
+            _LOGGER.error("Rivian has temporarily locked the account: %s", err)
+            self._errors["base"] = "account_locked"
+            return await self._show_credential_fields(user_input)
+        except RivianApiException as err:
+            _LOGGER.error("Unable to sign in to Rivian: %s", err)
+            self._errors["base"] = "cannot_connect"
+            return await self._show_credential_fields(user_input)
 
-        if self.rivian._otp_needed:
-            return await self._show_otp_field()
+        if self.rivian.otp_needed:
+            return None
 
-        self._access_token = self.rivian._access_token
-        self._refresh_token = self.rivian._refresh_token
-        self._user_session_token = self.rivian._user_session_token
+        self._user_session_token = self.rivian.user_session_token
         return await self._async_create_entry()
 
     async def async_step_reauth(
