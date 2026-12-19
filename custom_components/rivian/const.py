@@ -679,10 +679,10 @@ SENSORS: Final[dict[tuple[str, ...], tuple[RivianSensorEntityDescription, ...]]]
             field="vehicleMileage",
             translation_key="vehicle_mileage",
             device_class=SensorDeviceClass.DISTANCE,
-            native_unit_of_measurement=UnitOfLength.METERS,
+            native_unit_of_measurement=UnitOfLength.KILOMETERS,
             state_class=SensorStateClass.TOTAL_INCREASING,
             suggested_display_precision=1,
-            suggested_unit_of_measurement=UnitOfLength.MILES,
+            value_lambda=lambda v: v / 1000,
         ),
         RivianSensorEntityDescription(
             key="window_front_left_calibrated",
@@ -1084,7 +1084,6 @@ SENSORS: Final[dict[tuple[str, ...], tuple[RivianSensorEntityDescription, ...]]]
             native_unit_of_measurement=UnitOfLength.KILOMETERS,
             state_class=SensorStateClass.MEASUREMENT,
             suggested_display_precision=1,
-            suggested_unit_of_measurement=UnitOfLength.MILES,
         ),
         RivianSensorEntityDescription(
             key="saved_location",
