@@ -679,8 +679,6 @@ SENSORS: Final[dict[tuple[str, ...], tuple[RivianSensorEntityDescription, ...]]]
             field="vehicleMileage",
             translation_key="vehicle_mileage",
             device_class=SensorDeviceClass.DISTANCE,
-            # Reported in meters, but in km Home Assistant shows it in km or mi by
-            # the unit system, rather than in m or ft
             native_unit_of_measurement=UnitOfLength.KILOMETERS,
             state_class=SensorStateClass.TOTAL_INCREASING,
             suggested_display_precision=1,

@@ -463,7 +463,6 @@ NAVIGATION_SENSORS: Final[tuple[RivianNavigationSensorEntityDescription, ...]] =
         key="next_stop_distance",
         translation_key="next_stop_distance",
         device_class=SensorDeviceClass.DISTANCE,
-        # Reported in meters, shown in km or mi by the unit system, as the odometer
         native_unit_of_measurement=UnitOfLength.KILOMETERS,
         suggested_display_precision=1,
         value_fn=lambda coor: _km(_next_stop_progress(coor, "distanceRemaining")),
