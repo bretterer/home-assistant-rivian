@@ -104,10 +104,14 @@ Entities are available for all models (R1T, R1S and R2) unless noted otherwise.
 | Battery capacity                                      | Sensor         |                                                                                                                                |
 | Battery cell type\*                                   | Sensor         |                                                                                                                                |
 | Battery LFP calibration\*                             | Binary sensor  | Whether the LFP battery needs a calibration charge                                                                             |
+| Battery power output status\*                         | Sensor         | Whether the battery's power output is nominal or affected by the cold                                                          |
 | Battery state of charge                               | Sensor         |                                                                                                                                |
 | Battery state of charge limit                         | Sensor         |                                                                                                                                |
 | Battery state of charge available\*                   | Sensor         | Charge available now; lower than the charge level while the battery is cold                                                    |
 | Battery state of charge unavailable (cold)\*          | Sensor         | Charge unavailable until the cold battery warms up                                                                             |
+| Battery temperature\*                                 | Sensor         | The average of the battery's cells, as last reported; not updated while the vehicle sleeps                                     |
+| Battery temperature maximum\*                         | Sensor         |                                                                                                                                |
+| Battery temperature minimum\*                         | Sensor         |                                                                                                                                |
 | Battery thermal runaway propagation                   | Sensor         |                                                                                                                                |
 | Battery thermal status                                | Sensor         |                                                                                                                                |
 | Bearing                                               | Sensor         | Its `accuracy` attribute is the estimated error, when known                                                                    |

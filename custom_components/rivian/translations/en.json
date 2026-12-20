@@ -1248,6 +1248,22 @@
       "cold_range_impact": {
         "name": "Cold range impact"
       },
+      "battery_temperature": {
+        "name": "Battery temperature"
+      },
+      "battery_temperature_minimum": {
+        "name": "Battery temperature minimum"
+      },
+      "battery_temperature_maximum": {
+        "name": "Battery temperature maximum"
+      },
+      "battery_power_output_status": {
+        "name": "Battery power output status",
+        "state": {
+          "cold": "Cold",
+          "nominal": "Nominal"
+        }
+      },
       "saved_location": {
         "name": "Saved location",
         "state": {
