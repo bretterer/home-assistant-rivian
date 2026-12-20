@@ -153,12 +153,6 @@ TIRE_PRESSURE_FIELDS = frozenset(
     }
 )
 MAX_PLAUSIBLE_TIRE_PRESSURE = 6
-# Battery temperatures (°C) reported by Parallax. The message can't tell a
-# temperature that wasn't sent from 0, so all three at 0 are taken as not sent and
-# dropped, keeping the previous ones. One or two at 0 are kept as readings
-BATTERY_TEMPERATURE_FIELDS = frozenset(
-    {"batteryTempMin", "batteryTempMid", "batteryTempMax"}
-)
 # Max age of a navigation location fix to use (trip_progress resends its last
 # fix long after navigation ends)
 NAVIGATION_FIX_MAX_AGE = timedelta(minutes=5)
@@ -1740,9 +1734,6 @@ class VehicleCoordinator(RivianDataUpdateCoordinator[dict[str, Any]]):
         } & current.keys()
         # Fields reported, even if unchanged, which are no longer assumed
         reported = set(cleared)
-        battery_temperatures_unsent = all(
-            clean.get(k) == 0 for k in BATTERY_TEMPERATURE_FIELDS
-        )
         for k in vehicle_keys:
             if (value := clean[k]) is None:
                 value = PARALLAX_NONE_VALUES.get(k)
@@ -1758,13 +1749,6 @@ class VehicleCoordinator(RivianDataUpdateCoordinator[dict[str, Any]]):
                     self.vehicle_id,
                     k,
                     value,
-                )
-                continue
-            if k in BATTERY_TEMPERATURE_FIELDS and battery_temperatures_unsent:
-                _LOGGER.debug(
-                    "Vehicle %s %s of 0 °C ignored as not sent",
-                    self.vehicle_id,
-                    k,
                 )
                 continue
             if k == "gnssLocation":

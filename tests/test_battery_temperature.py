@@ -76,45 +76,6 @@ def test_temperatures(coor: coordinator.VehicleCoordinator) -> None:
     assert shown(coor) == (18.5, 19.2, 20.1)
 
 
-@pytest.mark.parametrize(
-    "temperatures",
-    [(0.0, 0.4, 1.1), (-1.0, 0.0, 1.0), (0.0, 0.0, 0.6)],
-)
-def test_real_zero_shown(
-    coor: coordinator.VehicleCoordinator, temperatures: tuple[float, float, float]
-) -> None:
-    """0 °C for one or two of the temperatures is a reading."""
-    battery_state(coor, (4.0, 5.0, 6.0))
-    battery_state(coor, temperatures)
-    assert shown(coor) == temperatures
-
-
-def test_all_zero_keeps_previous(coor: coordinator.VehicleCoordinator) -> None:
-    """All three at 0 are taken as not sent; the message's other fields apply."""
-    battery_state(
-        coor, (18.5, 19.2, 20.1), batteryLevel=50.0, batteryPowerOutputStatus="nominal"
-    )
-    battery_state(
-        coor, (0.0, 0.0, 0.0), batteryLevel=49.5, batteryPowerOutputStatus="cold"
-    )
-    assert shown(coor) == (18.5, 19.2, 20.1)
-    assert coor.get("batteryLevel") == 49.5
-    assert coor.get("batteryPowerOutputStatus") == "cold"
-
-    battery_state(coor, (18.0, 19.0, 20.0))
-    assert shown(coor) == (18.0, 19.0, 20.0)
-
-
-def test_all_zero_first(coor: coordinator.VehicleCoordinator) -> None:
-    """With no previous reading, all three at 0 leave them without a value."""
-    battery_state(
-        coor, (0.0, 0.0, 0.0), batteryLevel=49.5, batteryPowerOutputStatus="nominal"
-    )
-    assert shown(coor) == (None, None, None)
-    assert coor.get("batteryLevel") == 49.5
-    assert coor.get("batteryPowerOutputStatus") == "nominal"
-
-
 @pytest.mark.parametrize("status", ["nominal", "cold"])
 def test_power_output_status(coor: coordinator.VehicleCoordinator, status: str) -> None:
     """Both statuses are among the sensor's options."""
