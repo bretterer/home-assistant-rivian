@@ -497,6 +497,13 @@
             "cold_range_impact": {
                 "default": "mdi:snowflake-alert"
             },
+            "battery_power_output_status": {
+                "default": "mdi:battery",
+                "state": {
+                    "cold": "mdi:snowflake-alert",
+                    "nominal": "mdi:battery-check"
+                }
+            },
             "saved_location": {
                 "default": "mdi:map-marker",
                 "state": {
