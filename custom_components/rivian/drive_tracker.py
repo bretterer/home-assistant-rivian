@@ -20,6 +20,7 @@ from .drive_models import (
     AC_SESSION_MAX_SOC_POINTS,
     AC_SESSION_MIN_DURATION_S,
     AC_SESSION_MIN_SOC_GAIN_PCT,
+    DC_RATE_MIN_DURATION_S,
     DCFC_MIN_POWER_KW,
     MICRO_DRIVE_THRESHOLD_MILES,
     MPGE_FACTOR,
@@ -958,6 +959,18 @@ class DriveTracker:
                 "temp_f": round(temp_f, 1),
                 "distance_at_sample": round(distance_at_sample, 2),
             }
+            # Wind, pressure, precipitation and humidity ride along on the same
+            # sample (served from the temperature request's cache). Tolerates a
+            # client that doesn't provide them.
+            conditions = await self.weather_client.async_get_current_conditions(
+                lat, lon
+            )
+            if self._active_drive is None:
+                return
+            if isinstance(conditions, dict):
+                sample.update(
+                    {k: v for k, v in conditions.items() if isinstance(v, (int, float))}
+                )
             self._active_drive["weather_samples"].append(sample)
             _LOGGER.debug(
                 "Added weather sample for VIN %s: %.1f°F at %.2f mi",
@@ -1882,10 +1895,18 @@ class DriveTracker:
         )
         avg_power = sample_avg
         peak_for_class = max_power if real_power else sample_avg
+        # A rate worked out from the level's rise only counts over a real rise:
+        # a 0.5 % reading flicker seconds apart reads as 100+ kW (seen on a
+        # home top-off that reported 0-1 kW)
+        rise_measurable = (
+            final_soc - start_soc >= AC_SESSION_MIN_SOC_GAIN_PCT
+            and duration_s >= DC_RATE_MIN_DURATION_S
+        )
         is_dc = (
-            peak_for_class >= DCFC_MIN_POWER_KW
-            or avg_power >= DCFC_MIN_POWER_KW
-            or energy_kw >= DCFC_MIN_POWER_KW
+            (real_power and peak_for_class >= DCFC_MIN_POWER_KW)
+            or (real_power and avg_power >= DCFC_MIN_POWER_KW)
+            or (rise_measurable and not real_power and avg_power >= DCFC_MIN_POWER_KW)
+            or (rise_measurable and energy_kw >= DCFC_MIN_POWER_KW)
         )
 
         if is_dc:

@@ -41,12 +41,18 @@ ISSUE_PAIR_VEHICLE = "pair_vehicle"
 # the same issue while Rivian hasn't yet confirmed a key the vehicle bonded with
 ISSUE_PAIR_UNCONFIRMED = "pair_vehicle_unconfirmed"
 
+# Bumped whenever the generated efficiency dashboard's config shape changes,
+# so a stale, previously-generated dashboard can be detected and regenerated.
+DASHBOARD_SCHEMA_VERSION: Final[int] = 13
+
 # Fired with {"vin": ...} when a VIN's stored analytics change (drive completed,
 # backfill finished); the WebSocket subscribe command relays it to the frontend.
 RIVIAN_ANALYTICS_UPDATED_EVENT: Final[str] = "rivian_analytics_updated"
 
 # The shared AnalyticsDatabase, under hass.data[DOMAIN]
 ATTR_ANALYTICS_DB = "_analytics_db"
+ATTR_DEMO_STORES = "_demo_stores"  # {vin: DriveStore}, under hass.data[DOMAIN]
+ATTR_DEMO_VEHICLES = "_demo_vehicles"  # [{vin, name, model}], under hass.data[DOMAIN]
 
 # Config properties
 CONF_ACCESS_TOKEN = "access_token"
@@ -90,6 +96,11 @@ CONF_TRACK_FULL_DETAIL_DAYS = "track_full_detail_days"
 DEFAULT_TRACK_FULL_DETAIL_DAYS = 0  # 0 = never thin
 TRACK_FULL_DETAIL_DAYS_MIN = 0
 TRACK_FULL_DETAIL_DAYS_MAX = 3650
+
+# Whether unnamed, frequently-visited "auto" places are reverse-geocoded via
+# the public OSM Nominatim API.
+CONF_PLACE_GEOCODING = "place_geocoding"
+DEFAULT_PLACE_GEOCODING = True
 
 IMAGE_STYLE_CEL = "cel"
 IMAGE_STYLE_PHOTO = "photo"

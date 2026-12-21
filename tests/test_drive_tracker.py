@@ -1315,6 +1315,60 @@ class TestDriveTrackerCharging:
         assert len(session.samples) > 0
 
     @pytest.mark.asyncio
+    async def test_a_level_flicker_on_a_home_top_off_is_not_a_fast_charge(
+        self, mock_hass: Any, analytics_db: Any
+    ) -> None:
+        """69.5 % -> 70 % in 25 s at 0-1 kW was stored as a fast charge.
+
+        0.7 kWh over 25 s works out to ~100 kW, but the rise is one reading
+        flicker: it's a charging blip (dropped), not a DC session.
+        """
+        coordinator = MockVehicleCoordinator()
+        store = DriveStore(mock_hass, TEST_VIN, analytics_db)
+        tracker = DriveTracker(
+            hass=mock_hass,
+            entry=MagicMock(),
+            coordinator=coordinator,  # type: ignore[arg-type]
+            vehicle_info={
+                "vin": TEST_VIN,
+                "id": TEST_VEHICLE_ID,
+                "battery_capacity": 141.5,
+            },
+            store=store,
+        )
+        await tracker.async_setup()
+        appended = AsyncMock(wraps=store.async_append_dcfc_session)
+        store.async_append_dcfc_session = appended  # type: ignore[method-assign]
+
+        base = datetime.now(UTC)
+        clock = {"now": base}
+        tracker._utcnow = lambda: clock["now"]  # type: ignore[method-assign]
+
+        coordinator.set_telemetry(
+            gear="park",
+            battery_soc=69.5,
+            charger_state="charging_active",
+            charger_power=0.0,
+        )
+        clock["now"] = base + timedelta(seconds=20)
+        coordinator.set_telemetry(
+            gear="park",
+            battery_soc=70.0,
+            charger_state="charging_active",
+            charger_power=1.0,
+        )
+        clock["now"] = base + timedelta(seconds=25)
+        coordinator.set_telemetry(
+            gear="park", battery_soc=70.0, charger_state="charging_complete"
+        )
+        assert tracker._active_charge_session is None
+        await asyncio.sleep(0.05)
+
+        assert store.get_dcfc_sessions() == []
+        # Not stored as an AC session either: it's a blip
+        appended.assert_not_called()
+
+    @pytest.mark.asyncio
     async def test_l2_like_soc_rise_still_discarded_without_power(
         self, mock_hass: Any, analytics_db: Any
     ) -> None:
