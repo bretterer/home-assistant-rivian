@@ -11,7 +11,7 @@ from typing import Any
 from rivian import Rivian
 
 from homeassistant.components.diagnostics.util import async_redact_data
-from homeassistant.config_entries import ConfigEntry
+from homeassistant.config_entries import ConfigEntry, ConfigEntryState
 from homeassistant.const import (
     CONF_EMAIL,
     CONF_LATITUDE,
@@ -107,20 +107,65 @@ def redact_vin(value: object) -> str:
 
 
 @callback
+def async_active_entries(hass: HomeAssistant) -> list[ConfigEntry]:
+    """Return the loaded entries plus any still setting up that have runtime data.
+
+    An entry setting up can already run drive analytics (its stores exist and
+    the cards are loaded) before Home Assistant counts it as loaded.
+    """
+    entries = list(hass.config_entries.async_loaded_entries(DOMAIN))
+    loaded = {entry.entry_id for entry in entries}
+    entries.extend(
+        entry
+        for entry in hass.config_entries.async_entries(DOMAIN)
+        if entry.entry_id not in loaded
+        and entry.state is ConfigEntryState.SETUP_IN_PROGRESS
+        and getattr(entry, "runtime_data", None) is not None
+    )
+    return entries
+
+
+# hass.data[DOMAIN] key: ids of the entries whose platforms are set up
+PLATFORMS_READY_KEY = "_platforms_ready"
+
+
+@callback
+def async_entries_with_entities(hass: HomeAssistant) -> list[ConfigEntry]:
+    """Return the loaded entries plus any still setting up whose entities exist.
+
+    An entry still forwarding its platforms has no entities yet, so nothing
+    may record its entity IDs until it has finished (``PLATFORMS_READY_KEY``).
+    """
+    ready = hass.data.get(DOMAIN, {}).get(PLATFORMS_READY_KEY, ())
+    loaded = list(hass.config_entries.async_loaded_entries(DOMAIN))
+    return loaded + [
+        entry
+        for entry in async_active_entries(hass)
+        if entry not in loaded and entry.entry_id in ready
+    ]
+
+
+@callback
 def async_remove_stale_entities(
     hass: HomeAssistant,
     platform: str,
     possible_unique_ids: Iterable[str],
     created_unique_ids: Iterable[str | None],
+    entry: ConfigEntry | None = None,
 ) -> None:
     """Remove registry entries for entities that are no longer created.
 
     For entities gated by vehicle model or supported features, which earlier
     versions created for vehicles that don't report them, and removed entities.
+    With ``entry``, only that entry's registry entries are removed.
     """
     registry = er.async_get(hass)
     for unique_id in set(possible_unique_ids) - set(created_unique_ids):
         if entity_id := registry.async_get_entity_id(platform, DOMAIN, unique_id):
+            if entry is not None:
+                registered = registry.async_get(entity_id)
+                if registered is None or registered.config_entry_id != entry.entry_id:
+                    continue  # another account's entry provides it
             _LOGGER.info("Removing %s, which is no longer provided", entity_id)
             registry.async_remove(entity_id)
 

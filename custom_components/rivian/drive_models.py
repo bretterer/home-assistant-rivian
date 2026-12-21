@@ -666,6 +666,10 @@ MAX_DCFC_HISTORY_SESSIONS: Final[int] = 50
 # (a plug-in that barely charged) is dropped.
 AC_SESSION_MIN_SOC_GAIN_PCT: Final[float] = 1.0
 AC_SESSION_MIN_DURATION_S: Final[float] = 300.0
+# A charging rate estimated from the battery level's rise (no power reported)
+# classifies a session as DC only over at least this long and a rise of at
+# least AC_SESSION_MIN_SOC_GAIN_PCT; shorter, a reading flicker looks like DC.
+DC_RATE_MIN_DURATION_S: Final[float] = 120.0
 # An AC session keeps no power curve, only a few coarse SoC points.
 AC_SESSION_MAX_SOC_POINTS: Final[int] = 20
 SESSION_KIND_DC: Final[str] = "dc"

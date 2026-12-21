@@ -126,7 +126,14 @@ async def test_unload_keeps_the_database_while_another_entry_is_loaded(
     db = await _open_db(hass)
     order: list[str] = []
     _record_close(db, order)
-    entry = _unloadable(hass, others=[SimpleNamespace(entry_id="e2")])
+    entry = _unloadable(
+        hass,
+        others=[
+            SimpleNamespace(
+                entry_id="e2", runtime_data=SimpleNamespace(drive_stores={})
+            )
+        ],
+    )
 
     assert await integration.async_unload_entry(hass, entry) is True
 
