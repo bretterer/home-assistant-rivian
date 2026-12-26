@@ -367,6 +367,13 @@ def _arrival(
     return _live_progress(coordinator, live_field) or waypoint.get("arrivalTime")
 
 
+def _km(meters: Any) -> Any:
+    """Convert meters to km, leaving anything else (such as None) as it is."""
+    if isinstance(meters, (int, float)) and not isinstance(meters, bool):
+        return meters / 1000
+    return meters
+
+
 def _round(value: Any, digits: int | None = None) -> Any:
     """Round a number, leaving anything else (such as None) as it is."""
     if isinstance(value, (int, float)) and not isinstance(value, bool):
@@ -456,10 +463,9 @@ NAVIGATION_SENSORS: Final[tuple[RivianNavigationSensorEntityDescription, ...]] =
         key="next_stop_distance",
         translation_key="next_stop_distance",
         device_class=SensorDeviceClass.DISTANCE,
-        native_unit_of_measurement=UnitOfLength.METERS,
+        native_unit_of_measurement=UnitOfLength.KILOMETERS,
         suggested_display_precision=1,
-        suggested_unit_of_measurement=UnitOfLength.MILES,
-        value_fn=lambda coor: _next_stop_progress(coor, "distanceRemaining"),
+        value_fn=lambda coor: _km(_next_stop_progress(coor, "distanceRemaining")),
     ),
     RivianNavigationSensorEntityDescription(
         key="next_stop_drive_time",
@@ -642,7 +648,6 @@ CHARGING_SENSORS: Final[tuple[RivianSensorEntityDescription, ...]] = (
         device_class=SensorDeviceClass.DISTANCE,
         native_unit_of_measurement=UnitOfLength.KILOMETERS,
         state_class=SensorStateClass.TOTAL_INCREASING,
-        suggested_unit_of_measurement=UnitOfLength.MILES,
     ),
     RivianSensorEntityDescription(
         key="charging_rate",
@@ -651,7 +656,6 @@ CHARGING_SENSORS: Final[tuple[RivianSensorEntityDescription, ...]] = (
         device_class=SensorDeviceClass.SPEED,
         native_unit_of_measurement=UnitOfSpeed.KILOMETERS_PER_HOUR,
         state_class=SensorStateClass.MEASUREMENT,
-        suggested_unit_of_measurement=UnitOfSpeed.MILES_PER_HOUR,
     ),
     RivianSensorEntityDescription(
         key="charging_speed",
@@ -682,6 +686,19 @@ CHARGING_SENSORS: Final[tuple[RivianSensorEntityDescription, ...]] = (
 )
 
 
+def _max_power_watts(value: Any) -> float | None:
+    """Return the wall charger maximum power in watts.
+
+    The API sends it as a string, in watts or in kilowatts depending on the
+    time. Anything under 1000 is kilowatts.
+    """
+    try:
+        watts = float(value)
+    except (TypeError, ValueError):
+        return None
+    return watts * 1000 if watts < 1000 else watts
+
+
 class RivianWallboxSensorEntity(RivianWallboxEntity, SensorEntity):
     """Representation of a Rivian wallbox sensor entity."""
 
@@ -690,9 +707,13 @@ class RivianWallboxSensorEntity(RivianWallboxEntity, SensorEntity):
     @property
     def native_value(self) -> StateType:
         """Return the value reported by the sensor."""
-        value = self.wallbox[self.entity_description.field]
-        if self.device_class == SensorDeviceClass.ENUM:
+        value = self.wallbox.get(self.entity_description.field)
+        if value is None:
+            return None
+        if self.entity_description.device_class == SensorDeviceClass.ENUM:
             return value.lower()
+        if value_fn := self.entity_description.value_lambda:
+            return value_fn(value)
         return value
 
 
@@ -743,6 +764,7 @@ WALLBOX_SENSORS = (
         state_class=SensorStateClass.MEASUREMENT,
         suggested_display_precision=1,
         suggested_unit_of_measurement=UnitOfPower.KILO_WATT,
+        value_lambda=_max_power_watts,
     ),
     RivianWallboxSensorEntityDescription(
         key="voltage",

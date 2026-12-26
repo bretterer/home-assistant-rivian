@@ -67,7 +67,8 @@ def test_on_the_way_is_live() -> None:
     """Driving to a stop, trip_progress's countdown is used."""
     coor = coordinator((GROCERY, "next_stop"), (TRAILHEAD, "future"))
 
-    assert values(coor) == (DISTANCE, DURATION)
+    # the distance is reported in meters and shown in km
+    assert values(coor) == (DISTANCE / 1000, DURATION)
 
 
 def test_stale_progress_is_unknown() -> None:

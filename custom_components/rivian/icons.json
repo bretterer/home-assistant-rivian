@@ -78,6 +78,9 @@
                 "state": {
                     "on": "mdi:cloud-alert-outline"
                 }
+            },
+            "battery_lfp_calibration": {
+                "default": "mdi:battery-sync"
             }
         },
         "camera": {
@@ -482,6 +485,25 @@
             "cellular_signal_strength": {
                 "default": "mdi:signal"
             },
+            "battery_cell_type": {
+                "default": "mdi:battery-heart-variant"
+            },
+            "battery_state_of_charge_available": {
+                "default": "mdi:snowflake-thermometer"
+            },
+            "battery_state_of_charge_unavailable_cold": {
+                "default": "mdi:snowflake-thermometer"
+            },
+            "cold_range_impact": {
+                "default": "mdi:snowflake-alert"
+            },
+            "battery_power_output_status": {
+                "default": "mdi:battery",
+                "state": {
+                    "cold": "mdi:snowflake-alert",
+                    "nominal": "mdi:battery-check"
+                }
+            },
             "saved_location": {
                 "default": "mdi:map-marker",
                 "state": {
@@ -549,6 +571,9 @@
         },
         "search_places": {
             "service": "mdi:map-search"
+        },
+        "plan_trip": {
+            "service": "mdi:map-clock"
         }
     }
 }

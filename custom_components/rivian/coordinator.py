@@ -20,7 +20,6 @@ from rivian import Rivian, VehicleCommand
 from rivian.exceptions import (
     RivianApiException,
     RivianApiRateLimitError,
-    RivianExpiredTokenError,
     RivianUnauthenticated,
 )
 from rivian.parallax import (
@@ -123,6 +122,13 @@ DEPARTURE_REFRESH_TIMEOUT = 10
 # How long an empty schedule list after schedules is held back, as Rivian can send
 # one just before the full list; it's used if no other list arrives by then
 DEPARTURE_EMPTY_LIST_HOLD = 5
+# Rivian sends no list at all, not an empty one, to a vehicle without departure
+# schedules. If no list has arrived this long after subscribing, there are none.
+# When refreshing a list that's empty, or expected to be after deleting the last
+# schedule, silence counts after DEPARTURE_EMPTY_LIST_HOLD instead, within
+# DEPARTURE_REFRESH_TIMEOUT. Not after a create that may have added one: then only
+# after this long, past the refresh wait
+DEPARTURE_NO_LIST_WAIT = 30
 # A failed departure schedule feed is subscribed to again after this many seconds,
 # doubling up to the most. Not left to the refresh, which the vehicle's pushed
 # updates keep putting off while it's awake
@@ -254,10 +260,6 @@ class RivianDataUpdateCoordinator(DataUpdateCoordinator[T], ABC, Generic[T]):
                 return result
             resp.raise_for_status()
 
-        except RivianExpiredTokenError:
-            _LOGGER.info("Rivian token expired, refreshing")
-            await self.api.create_csrf_token()
-            return await self._async_update_data()
         except RivianApiRateLimitError as err:
             _LOGGER.error("Rate limit being enforced: %s", err, exc_info=1)
             self._set_update_interval()
@@ -664,6 +666,11 @@ class VehicleCoordinator(RivianDataUpdateCoordinator[dict[str, Any]]):
         # confirms the cache rather than being taken for a brief one
         self._expect_empty_schedules = False
         self._empty_list_hold: CALLBACK_TYPE | None = None
+        # Waiting for any list after subscribing, as Rivian sends none for no schedules
+        self._no_list_wait: CALLBACK_TYPE | None = None
+        # Set by a create until a list shows whether it added a schedule, as silence
+        # soon after doesn't mean there are none
+        self._departure_create_unconfirmed = False
         self._departure_subscription = 0
         self._departure_failure_logged = False
         self._departure_retry: CALLBACK_TYPE | None = None
@@ -784,6 +791,7 @@ class VehicleCoordinator(RivianDataUpdateCoordinator[dict[str, Any]]):
             await self._departure_schedule_mutation(
                 "createDepartureSchedule",
                 self.api.create_departure_schedule(self.vehicle_id, schedule),
+                adds_schedule=True,
             )
 
     async def update_departure_schedule(
@@ -862,12 +870,18 @@ class VehicleCoordinator(RivianDataUpdateCoordinator[dict[str, Any]]):
         request: Coroutine[Any, Any, ClientResponse],
         *,
         expect_empty: bool = False,
+        adds_schedule: bool = False,
     ) -> None:
         """Run a departure schedule mutation and refresh the schedules.
 
         With ``expect_empty``, an empty list is taken as real once Rivian has
         accepted the mutation, not while it's pending, as one can come and go then.
+        With ``adds_schedule``, no list isn't taken as no schedules soon after, until
+        a list arrives once the request has settled, as Rivian may apply a create
+        whose request failed.
         """
+        if adds_schedule:
+            self._departure_create_unconfirmed = True
         try:
             response = await request
             if not isinstance(data := await response.json(), dict):
@@ -919,6 +933,9 @@ class VehicleCoordinator(RivianDataUpdateCoordinator[dict[str, Any]]):
             # merging stale data. Only an authoritative payload (in
             # _process_departure_schedules) clears the flag.
             self._departure_stale = True
+            if adds_schedule:
+                # again, as a list during the request may predate it
+                self._departure_create_unconfirmed = True
             # nor is an empty list held from before or during it: refused, it's not
             # real, and accepted, the refresh replaces it
             self._cancel_empty_list_hold()
@@ -1033,6 +1050,28 @@ class VehicleCoordinator(RivianDataUpdateCoordinator[dict[str, Any]]):
                     self.vehicle_id,
                 )
                 self._schedule_departure_retry()
+            elif self._empty_list_hold is None and (
+                self._departure_schedules is None
+                or (
+                    self._departure_stale
+                    and (
+                        self._departure_schedules == [] or self._expect_empty_schedules
+                    )
+                )
+            ):
+                # No list came during the subscribe. Rivian sends a vehicle without
+                # departure schedules no list at all, so the schedules would stay
+                # unknown, and the keyless button with them, or an empty list
+                # unconfirmed after the feed ended or a write. If none comes, there
+                # are none. Any list that arrives, or the feed ending, cancels it
+                self._no_list_wait = async_call_later(
+                    self.hass,
+                    DEPARTURE_NO_LIST_WAIT
+                    if self._departure_schedules is None
+                    or self._departure_create_unconfirmed
+                    else DEPARTURE_EMPTY_LIST_HOLD,
+                    partial(self._accept_no_list, self._departure_subscription),
+                )
 
     @callback
     def _schedule_departure_retry(self) -> None:
@@ -1116,6 +1155,8 @@ class VehicleCoordinator(RivianDataUpdateCoordinator[dict[str, Any]]):
         _LOGGER.debug(
             "Vehicle %s departure schedules: %s", self.vehicle_id, redact(schedules)
         )
+        # a list came, so there's no more waiting for one; an empty one is held
+        self._cancel_no_list_wait()
         self._departure_failure_logged = False
         # the feed works again
         self._cancel_departure_retry()
@@ -1144,10 +1185,29 @@ class VehicleCoordinator(RivianDataUpdateCoordinator[dict[str, Any]]):
             self._apply_departure_schedules([])
 
     @callback
+    def _accept_no_list(self, subscription: int, _now: datetime) -> None:
+        """Use an empty list when none came after subscribing.
+
+        That's how Rivian answers for a vehicle without departure schedules. Only
+        from the subscription that's still current.
+        """
+        self._no_list_wait = None
+        if subscription == self._departure_subscription:
+            self._apply_departure_schedules([])
+
+    @callback
     def _cancel_empty_list_hold(self) -> None:
+        """Stop holding an empty list, and stop waiting for any list."""
         if self._empty_list_hold:
             self._empty_list_hold()
             self._empty_list_hold = None
+        self._cancel_no_list_wait()
+
+    @callback
+    def _cancel_no_list_wait(self) -> None:
+        if self._no_list_wait:
+            self._no_list_wait()
+            self._no_list_wait = None
 
     @callback
     def _apply_departure_schedules(self, schedules: list[dict[str, Any]]) -> None:
@@ -1155,6 +1215,7 @@ class VehicleCoordinator(RivianDataUpdateCoordinator[dict[str, Any]]):
         if schedules != self._departure_schedules:
             self._departure_schedules = schedules
             self.async_update_listeners()
+        self._departure_create_unconfirmed = False
         # a delivered list is authoritative: let a waiting mutation proceed and clear
         # the stale marker so reads no longer need to force a refresh
         self._departure_refreshed.set()

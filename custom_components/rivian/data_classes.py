@@ -141,6 +141,7 @@ class RivianWallboxSensorEntityDescription(SensorEntityDescription):
     """A class that describes Rivian wallbox sensor entities."""
 
     field: str
+    value_lambda: Callable[[Any], Any] | None = None
 
 
 @dataclass(kw_only=True)

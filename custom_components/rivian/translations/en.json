@@ -7,7 +7,10 @@
     "error": {
       "cannot_connect": "Failed to connect",
       "invalid_auth": "Invalid authentication",
-      "unknown": "Unexpected error"
+      "unknown": "Unexpected error",
+      "invalid_otp": "The verification code is wrong or has expired",
+      "otp_expired": "That code expired, so Rivian sent a new one. Enter the new code.",
+      "account_locked": "Rivian has temporarily locked this account after too many attempts; try again later"
     },
     "step": {
       "user": {
@@ -303,6 +306,13 @@
       },
       "window_rear_closed": {
         "name": "Window liftgate"
+      },
+      "battery_lfp_calibration": {
+        "name": "Battery LFP calibration",
+        "state": {
+          "off": "Not needed",
+          "on": "Needed"
+        }
       }
     },
     "camera": {
@@ -1220,6 +1230,40 @@
       "cellular_signal_strength": {
         "name": "Cellular signal strength"
       },
+      "battery_cell_type": {
+        "name": "Battery cell type",
+        "state": {
+          "50g": "50G",
+          "53g": "53G",
+          "g124": "G124",
+          "lg_4695": "LG 4695"
+        }
+      },
+      "battery_state_of_charge_available": {
+        "name": "Battery state of charge available"
+      },
+      "battery_state_of_charge_unavailable_cold": {
+        "name": "Battery state of charge unavailable (cold)"
+      },
+      "cold_range_impact": {
+        "name": "Cold range impact"
+      },
+      "battery_temperature": {
+        "name": "Battery temperature"
+      },
+      "battery_temperature_minimum": {
+        "name": "Battery temperature minimum"
+      },
+      "battery_temperature_maximum": {
+        "name": "Battery temperature maximum"
+      },
+      "battery_power_output_status": {
+        "name": "Battery power output status",
+        "state": {
+          "cold": "Cold",
+          "nominal": "Nominal"
+        }
+      },
       "saved_location": {
         "name": "Saved location",
         "state": {
@@ -1617,7 +1661,7 @@
         },
         "stops": {
           "name": "Stops",
-          "description": "The stops in order, each with a name (\"Stop 1\" and so on if left out) and a location (Home Assistant's home location if left out)."
+          "description": "The stops in order, each with a name (\"Stop 1\" and so on if left out) and a location (Home Assistant's home location if left out). A Search places result can be a stop as it is."
         },
         "arrival_range": {
           "name": "Preferred arrival range",
@@ -1658,6 +1702,32 @@
         "autocomplete": {
           "name": "Autocomplete",
           "description": "Return suggested search texts for partial text, for type-ahead, instead of places."
+        }
+      }
+    },
+    "plan_trip": {
+      "name": "Plan trip",
+      "description": "Plans a trip with Rivian's trip planner, without sending it to the vehicle, and returns the drive and charging time, the distance, the charge on arrival and the stops, with the charging stops the planner added. The status returned is OK, NO_ROUTE_FOUND, which comes with no plan, or FAILED_TO_ARRIVE_ABOVE_TARGET, which comes with a plan that falls short of the charge asked for. When the planner has alternatives, the first is returned. Like Send trip, it assumes an adapter is on hand, uses every charging network and avoids nothing. Drive times don't account for traffic.",
+      "fields": {
+        "device_id": {
+          "name": "Vehicle",
+          "description": "The Rivian vehicle."
+        },
+        "stops": {
+          "name": "Stops",
+          "description": "The stops in order, each with a location (Home Assistant's home location if left out). A Search places result can be a stop as it is."
+        },
+        "arrival_range": {
+          "name": "Preferred arrival range",
+          "description": "The least charge to arrive with, in percent."
+        },
+        "location": {
+          "name": "Location",
+          "description": "Plan from here instead of the vehicle's location."
+        },
+        "starting_charge": {
+          "name": "Starting charge",
+          "description": "The charge to leave with, in percent, instead of the vehicle's battery level."
         }
       }
     }
@@ -1752,6 +1822,12 @@
     },
     "search_failed": {
       "message": "The place search failed: {error}"
+    },
+    "plan_failed": {
+      "message": "Couldn't plan the trip: {error}"
+    },
+    "charge_unknown": {
+      "message": "The vehicle's battery level is unknown"
     }
   }
 }
