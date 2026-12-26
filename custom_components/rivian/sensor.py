@@ -686,6 +686,19 @@ CHARGING_SENSORS: Final[tuple[RivianSensorEntityDescription, ...]] = (
 )
 
 
+def _max_power_watts(value: Any) -> float | None:
+    """Return the wall charger maximum power in watts.
+
+    The API sends it as a string, in watts or in kilowatts depending on the
+    time. Anything under 1000 is kilowatts.
+    """
+    try:
+        watts = float(value)
+    except (TypeError, ValueError):
+        return None
+    return watts * 1000 if watts < 1000 else watts
+
+
 class RivianWallboxSensorEntity(RivianWallboxEntity, SensorEntity):
     """Representation of a Rivian wallbox sensor entity."""
 
@@ -694,9 +707,13 @@ class RivianWallboxSensorEntity(RivianWallboxEntity, SensorEntity):
     @property
     def native_value(self) -> StateType:
         """Return the value reported by the sensor."""
-        value = self.wallbox[self.entity_description.field]
-        if self.device_class == SensorDeviceClass.ENUM:
+        value = self.wallbox.get(self.entity_description.field)
+        if value is None:
+            return None
+        if self.entity_description.device_class == SensorDeviceClass.ENUM:
             return value.lower()
+        if value_fn := self.entity_description.value_lambda:
+            return value_fn(value)
         return value
 
 
@@ -747,6 +764,7 @@ WALLBOX_SENSORS = (
         state_class=SensorStateClass.MEASUREMENT,
         suggested_display_precision=1,
         suggested_unit_of_measurement=UnitOfPower.KILO_WATT,
+        value_lambda=_max_power_watts,
     ),
     RivianWallboxSensorEntityDescription(
         key="voltage",
