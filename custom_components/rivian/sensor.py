@@ -743,10 +743,11 @@ WALLBOX_SENSORS = (
         translation_key="power_maximum",
         device_class=SensorDeviceClass.POWER,
         entity_category=EntityCategory.DIAGNOSTIC,
-        native_unit_of_measurement=UnitOfPower.WATT,
+        # The wall charger reports its maximum power in kW (e.g. "11"),
+        # unlike "power", which is reported in W
+        native_unit_of_measurement=UnitOfPower.KILO_WATT,
         state_class=SensorStateClass.MEASUREMENT,
         suggested_display_precision=1,
-        suggested_unit_of_measurement=UnitOfPower.KILO_WATT,
     ),
     RivianWallboxSensorEntityDescription(
         key="voltage",
