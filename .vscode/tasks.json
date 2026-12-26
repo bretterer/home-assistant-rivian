@@ -16,6 +16,13 @@
             }
         },
         {
+            "label": "Use local rivian-python-client",
+            "detail": "Reinstall the mounted client (local-client container only), e.g. after the manifest's pin changes",
+            "type": "shell",
+            "command": ".devcontainer/use-local-client",
+            "problemMatcher": []
+        },
+        {
             "label": "Lint (ruff check)",
             "type": "shell",
             "command": "ruff check custom_components/",
