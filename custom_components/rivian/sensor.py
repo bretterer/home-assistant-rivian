@@ -708,6 +708,8 @@ class RivianWallboxSensorEntity(RivianWallboxEntity, SensorEntity):
     def native_value(self) -> StateType:
         """Return the value reported by the sensor."""
         value = self.wallbox.get(self.entity_description.field)
+        if value is None:
+            return None
         if self.entity_description.device_class == SensorDeviceClass.ENUM:
             return value.lower()
         if value_fn := self.entity_description.value_lambda:
@@ -762,8 +764,6 @@ WALLBOX_SENSORS = (
         state_class=SensorStateClass.MEASUREMENT,
         suggested_display_precision=1,
         suggested_unit_of_measurement=UnitOfPower.KILO_WATT,
-        # The API has reported maxPower in both W and kW over time. A wall
-        # charger tops out well below 1000 kW, so a value under 1000 is kW.
         value_lambda=_max_power_watts,
     ),
     RivianWallboxSensorEntityDescription(
